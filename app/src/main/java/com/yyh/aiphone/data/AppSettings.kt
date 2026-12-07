@@ -1,0 +1,20 @@
+package com.yyh.aiphone.data
+
+/**
+ * Persisted user configuration. Defaults match the DeepSeek OpenAI-compatible endpoint.
+ */
+data class AppSettings(
+    val baseUrl: String = DEFAULT_BASE_URL,
+    val apiKey: String = "",
+    val model: String = DEFAULT_MODEL,
+    val thinkingDisabledByDefault: Boolean = true,
+    val autoThinkingOnStuck: Boolean = true,
+    val visionFallback: Boolean = true,
+    val bixbyCaptureEnabled: Boolean = true,
+    val lastManualPrompt: String = "",
+) {
+    companion object {
+        const val DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
+        const val DEFAULT_MODEL = "deepseek-flash"
+    }
+}

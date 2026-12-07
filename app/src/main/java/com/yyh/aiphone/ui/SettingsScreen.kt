@@ -1,0 +1,529 @@
+package com.yyh.aiphone.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.yyh.aiphone.BuildConfig
+import com.yyh.aiphone.data.AppSettings
+import com.yyh.aiphone.debug.AppLog
+import com.yyh.aiphone.service.ShizukuStatus
+import kotlinx.coroutines.launch
+
+@Composable
+fun SettingsScreen(
+    viewModel: SettingsViewModel,
+    snackbarHostState: SnackbarHostState,
+    onOpenLogs: () -> Unit,
+) {
+    val context = LocalContext.current
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val settingsLoaded by viewModel.settingsLoaded.collectAsStateWithLifecycle()
+    val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
+    val exportState by viewModel.exportState.collectAsStateWithLifecycle()
+    val shizukuStatus by viewModel.shizukuStatus.collectAsStateWithLifecycle()
+    val accessibilityEnabled by viewModel.accessibilityEnabled.collectAsStateWithLifecycle()
+    val crashLogCount by viewModel.crashLogCount.collectAsStateWithLifecycle()
+
+    val scope = rememberCoroutineScope()
+    val clipboard = remember(context) {
+        context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    }
+
+    var baseUrl by rememberSaveable { mutableStateOf(AppSettings.DEFAULT_BASE_URL) }
+    var apiKey by rememberSaveable { mutableStateOf("") }
+    var model by rememberSaveable { mutableStateOf(AppSettings.DEFAULT_MODEL) }
+    var lastPrompt by rememberSaveable { mutableStateOf("") }
+    var showApiKey by rememberSaveable { mutableStateOf(false) }
+    var fieldsInitialized by rememberSaveable { mutableStateOf(false) }
+    var apiFieldsTouched by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(settingsLoaded, settings) {
+        if (settingsLoaded && !fieldsInitialized && !apiFieldsTouched) {
+            baseUrl = settings.baseUrl
+            apiKey = settings.apiKey
+            model = settings.model
+            lastPrompt = settings.lastManualPrompt
+            fieldsInitialized = true
+        }
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshSystemStatus()
+    }
+
+    val successColor = if (isSystemInDarkTheme()) Color(0xFF81C784) else Color(0xFF2E7D32)
+    val warningColor = if (isSystemInDarkTheme()) Color(0xFFFFB74D) else Color(0xFFE65100)
+    val dangerColor = MaterialTheme.colorScheme.error
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            HeaderCard()
+
+            SectionCard(title = "API 配置") {
+                OutlinedTextField(
+                    value = baseUrl,
+                    onValueChange = { value ->
+                        baseUrl = value
+                        apiFieldsTouched = true
+                        viewModel.scheduleApiConfigSave(value, apiKey, model)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Base URL") },
+                    supportingText = {
+                        if (baseUrl.trim().startsWith("http://", ignoreCase = true)) {
+                            Text(
+                                text = "警告：HTTP 明文传输会暴露 API Key，建议改用 HTTPS。",
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        } else {
+                            Text("OpenAI 兼容接口地址，默认 DeepSeek")
+                        }
+                    },
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = apiKey,
+                    onValueChange = { value ->
+                        apiKey = value
+                        apiFieldsTouched = true
+                        viewModel.scheduleApiConfigSave(baseUrl, value, model)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("API Key") },
+                    singleLine = true,
+                    visualTransformation = if (showApiKey) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    trailingIcon = {
+                        TextButton(onClick = { showApiKey = !showApiKey }) {
+                            Text(if (showApiKey) "隐藏" else "显示")
+                        }
+                    },
+                )
+                OutlinedTextField(
+                    value = model,
+                    onValueChange = { value ->
+                        model = value
+                        apiFieldsTouched = true
+                        viewModel.scheduleApiConfigSave(baseUrl, apiKey, value)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Model Name") },
+                    supportingText = { Text("例如 deepseek-flash") },
+                    singleLine = true,
+                )
+
+                Button(
+                    onClick = { viewModel.testConnection(baseUrl, apiKey, model) },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = connectionState !is ConnectionUiState.Testing,
+                ) {
+                    if (connectionState is ConnectionUiState.Testing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("正在测试…")
+                    } else {
+                        Text("测试连接")
+                    }
+                }
+
+                when (val state = connectionState) {
+                    is ConnectionUiState.Success -> {
+                        Text(
+                            text = "连接成功 · ${state.model} · ${state.latencyMs} ms",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = successColor,
+                        )
+                        if (state.replyPreview.isNotBlank()) {
+                            Text(
+                                text = "回复预览：${state.replyPreview}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    is ConnectionUiState.Failure -> {
+                        Text(
+                            text = state.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    else -> Unit
+                }
+            }
+
+            SectionCard(title = "模型策略") {
+                SwitchRow(
+                    title = "默认关闭思考模式",
+                    description = "降低延迟和输出 Token 费用，优先命中前缀缓存。",
+                    checked = settings.thinkingDisabledByDefault,
+                    onCheckedChange = viewModel::setThinkingDisabledByDefault,
+                )
+                HorizontalDivider()
+                SwitchRow(
+                    title = "卡死自动开启思考破局",
+                    description = "连续 2 步页面无变化时，单次开启思考模式。",
+                    checked = settings.autoThinkingOnStuck,
+                    onCheckedChange = viewModel::setAutoThinkingOnStuck,
+                )
+                HorizontalDivider()
+                SwitchRow(
+                    title = "视觉截图兜底",
+                    description = "仅当无障碍树无效时，通过 Shizuku 截屏并发送视觉模型。",
+                    checked = settings.visionFallback,
+                    onCheckedChange = viewModel::setVisionFallback,
+                )
+            }
+
+            SectionCard(title = "权限与状态") {
+                StatusRow(
+                    dotColor = if (accessibilityEnabled) successColor else dangerColor,
+                    title = "无障碍服务",
+                    status = if (accessibilityEnabled) "已开启" else "未开启",
+                    actionText = "去开启",
+                    onAction = viewModel::openAccessibilitySettings,
+                )
+                HorizontalDivider()
+                val shizukuActionLabel = when (shizukuStatus) {
+                    ShizukuStatus.READY -> "刷新"
+                    ShizukuStatus.NOT_AUTHORIZED -> "授权"
+                    ShizukuStatus.NOT_RUNNING -> "打开 Shizuku"
+                    ShizukuStatus.NOT_INSTALLED -> "去安装"
+                }
+                StatusRow(
+                    dotColor = when (shizukuStatus) {
+                        ShizukuStatus.READY -> successColor
+                        ShizukuStatus.NOT_AUTHORIZED, ShizukuStatus.NOT_RUNNING -> warningColor
+                        ShizukuStatus.NOT_INSTALLED -> dangerColor
+                    },
+                    title = "Shizuku",
+                    status = shizukuStatus.label,
+                    actionText = shizukuActionLabel,
+                    onAction = {
+                        when (shizukuStatus) {
+                            ShizukuStatus.READY -> viewModel.refreshSystemStatus()
+                            ShizukuStatus.NOT_AUTHORIZED -> {
+                                val started = viewModel.requestShizukuPermission()
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        if (started) {
+                                            "已请求授权，请在 Shizuku 弹窗中允许"
+                                        } else {
+                                            "无法请求授权，请先启动 Shizuku"
+                                        },
+                                    )
+                                }
+                            }
+                            ShizukuStatus.NOT_RUNNING -> {
+                                if (!viewModel.openShizuku()) {
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("未找到 Shizuku，请先安装")
+                                    }
+                                }
+                            }
+                            ShizukuStatus.NOT_INSTALLED -> viewModel.openShizukuInstallPage()
+                        }
+                    },
+                )
+                Text(
+                    text = "Shizuku 用于阶段二的截屏、事件注入与无障碍保活。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                HorizontalDivider()
+                SwitchRow(
+                    title = "Bixby 语音抢词",
+                    description = "仅保存开关状态，Bixby 监听将在阶段四接入。",
+                    checked = settings.bixbyCaptureEnabled,
+                    onCheckedChange = viewModel::setBixbyCaptureEnabled,
+                )
+            }
+
+            SectionCard(title = "手动测试") {
+                OutlinedTextField(
+                    value = lastPrompt,
+                    onValueChange = { value ->
+                        lastPrompt = value
+                        viewModel.onManualPromptChanged(value)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("测试指令") },
+                    placeholder = { Text("例如：打开微信给张三发条消息") },
+                    minLines = 3,
+                )
+                Button(
+                    onClick = {
+                        viewModel.saveManualPromptNow(lastPrompt)
+                        if (lastPrompt.isBlank()) {
+                            scope.launch { snackbarHostState.showSnackbar("请先输入测试指令") }
+                        } else {
+                            AppLog.i("ManualTest", "手动测试指令（阶段一仅记录，不执行）: $lastPrompt")
+                            scope.launch { snackbarHostState.showSnackbar("执行引擎将在阶段三接入") }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("运行测试")
+                }
+            }
+
+            SectionCard(title = "调试与诊断") {
+                Button(
+                    onClick = onOpenLogs,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("查看日志")
+                }
+                OutlinedButton(
+                    onClick = {
+                        val recent = AppLog.entries.value.takeLast(200)
+                        if (recent.isEmpty()) {
+                            scope.launch { snackbarHostState.showSnackbar("暂无日志可复制") }
+                        } else {
+                            val text = recent.joinToString(separator = "\n") { AppLog.formatEntry(it) }
+                            clipboard.setPrimaryClip(ClipData.newPlainText("AI Phone 日志", text))
+                            scope.launch { snackbarHostState.showSnackbar("已复制最近 ${recent.size} 条日志") }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("复制最近 200 条")
+                }
+                Button(
+                    onClick = { viewModel.exportDiagnostics() },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = exportState !is ExportUiState.Working,
+                ) {
+                    if (exportState is ExportUiState.Working) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("正在打包…")
+                    } else {
+                        Text("导出诊断包")
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        viewModel.clearLogs()
+                        scope.launch { snackbarHostState.showSnackbar("日志已清空") }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("清空日志")
+                }
+                Text(
+                    text = if (crashLogCount == 0) {
+                        "崩溃日志：无"
+                    } else {
+                        "崩溃日志：$crashLogCount 份（已包含在诊断包中）"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (crashLogCount > 0) warningColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "阶段一：设置与基础设施。无障碍服务、执行引擎、悬浮胶囊与 Bixby 抢词将在后续阶段接入。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "包名：${context.packageName} · 版本 ${BuildConfig.VERSION_NAME}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeaderCard() {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+        ),
+    ) {
+        Column(modifier = Modifier.padding(20.dp)) {
+            Text(
+                text = "AI Phone",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "省电型无障碍 GUI Agent · 一句话完成跨 App 操作",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "版本 ${BuildConfig.VERSION_NAME}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SectionCard(
+    title: String,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    ElevatedCard(modifier = modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SwitchRow(
+    title: String,
+    description: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun StatusRow(
+    dotColor: Color,
+    title: String,
+    status: String,
+    actionText: String,
+    onAction: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(10.dp)
+                .background(dotColor, CircleShape),
+        )
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                text = status,
+                style = MaterialTheme.typography.bodySmall,
+                color = dotColor,
+            )
+        }
+        TextButton(onClick = onAction) {
+            Text(actionText)
+        }
+    }
+}

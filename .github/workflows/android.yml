@@ -1,0 +1,89 @@
+name: Android Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare release signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            {
+              echo "SIGNING_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore"
+              echo "SIGNING_STORE_PASSWORD=$KEYSTORE_PASSWORD"
+              echo "SIGNING_KEY_ALIAS=$KEY_ALIAS"
+              echo "SIGNING_KEY_PASSWORD=$KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+            echo "Release signing key configured."
+          else
+            echo "::warning::No signing secrets configured. This build falls back to the debug key and cannot upgrade the previous install."
+          fi
+
+      - name: Build and unit-test
+        run: |
+          ./gradlew --no-daemon assembleRelease testDebugUnitTest \
+            -PappVersionCode=${{ github.run_number }} \
+            -PappVersionName=0.1.${{ github.run_number }}
+
+      - name: Collect APK
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release.apk out/ai-phone.apk
+          sha256sum out/ai-phone.apk > out/ai-phone.apk.sha256
+          cat out/ai-phone.apk.sha256
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-phone-${{ github.run_number }}
+          path: out/*
+          retention-days: 30
+
+      - name: Publish rolling release
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ci-latest
+          name: 最新自动构建
+          prerelease: true
+          make_latest: false
+          generate_release_notes: false
+          files: out/*
+          body: |
+            AI Phone 自动构建
+
+            - 版本：0.1.${{ github.run_number }}（versionCode ${{ github.run_number }}）
+            - 提交：${{ github.sha }}
+            - 构建：${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            - 固定下载地址：${{ github.server_url }}/${{ github.repository }}/releases/download/ci-latest/ai-phone.apk

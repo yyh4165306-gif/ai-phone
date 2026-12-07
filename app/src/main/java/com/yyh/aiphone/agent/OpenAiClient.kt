@@ -1,0 +1,268 @@
+package com.yyh.aiphone.agent
+
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.RequestBody.Companion.toRequestBody
+
+data class ApiConfig(
+    val baseUrl: String,
+    val apiKey: String,
+    val model: String,
+)
+
+sealed interface ConnectionTestResult {
+    data class Success(
+        val latencyMs: Long,
+        val model: String,
+        val replyPreview: String,
+    ) : ConnectionTestResult
+
+    data class Failure(val message: String) : ConnectionTestResult
+}
+
+class OpenAiException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+@Serializable
+data class ChatMessage(
+    val role: String,
+    val content: String,
+)
+
+/**
+ * Small OpenAI-compatible chat client used for connectivity checks and, later, the agent loop.
+ *
+ * Intentionally free of Android dependencies so it can be unit tested on the JVM. The API key is
+ * never logged or included in error messages in clear text.
+ */
+class OpenAiClient(
+    private val httpClient: OkHttpClient = defaultHttpClient(),
+    private val json: Json = defaultJson(),
+    private val logger: (String) -> Unit = {},
+) {
+
+    suspend fun testConnection(config: ApiConfig): ConnectionTestResult = withContext(Dispatchers.IO) {
+        validate(config)?.let { return@withContext ConnectionTestResult.Failure(it) }
+
+        val endpoint = normalizeEndpoint(config.baseUrl)
+        val payload = ChatRequest(
+            model = config.model.trim(),
+            messages = listOf(ChatMessage(role = "user", content = "ping")),
+            maxTokens = 8,
+            temperature = 0.0,
+            stream = false,
+            thinking = null,
+        )
+        val startedAt = System.nanoTime()
+
+        try {
+            val response = execute(config, endpoint, payload)
+            val body = response.use { it.body?.string().orEmpty() }
+            val latencyMs = (System.nanoTime() - startedAt) / 1_000_000
+
+            if (!response.isSuccessful) {
+                ConnectionTestResult.Failure(
+                    buildHttpError(response.code, body, config.apiKey),
+                )
+            } else {
+                ConnectionTestResult.Success(
+                    latencyMs = latencyMs,
+                    model = config.model.trim(),
+                    replyPreview = previewOf(parseContent(body)),
+                )
+            }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            ConnectionTestResult.Failure(mapNetworkError(error, config.apiKey))
+        }
+    }
+
+    /**
+     * Reusable completion call for later stages. When [thinking] is non-null it is sent as
+     * `{"thinking":{"type":"enabled"|"disabled"}}`; if the server rejects that field with HTTP 400,
+     * the request is retried once without it.
+     */
+    suspend fun complete(
+        config: ApiConfig,
+        messages: List<ChatMessage>,
+        maxTokens: Int = 256,
+        thinking: Boolean? = null,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        validate(config)?.let { return@withContext Result.failure(OpenAiException(it)) }
+
+        val endpoint = normalizeEndpoint(config.baseUrl)
+        val payload = ChatRequest(
+            model = config.model.trim(),
+            messages = messages,
+            maxTokens = maxTokens,
+            temperature = 0.0,
+            stream = false,
+            thinking = thinking?.let { ThinkingConfig(type = if (it) "enabled" else "disabled") },
+        )
+
+        try {
+            var response = execute(config, endpoint, payload)
+            var body = response.use { it.body?.string().orEmpty() }
+
+            if (!response.isSuccessful && response.code == 400 && thinking != null) {
+                log("服务端拒绝 thinking 参数（HTTP 400），去掉该字段重试一次")
+                response = execute(config, endpoint, payload.copy(thinking = null))
+                body = response.use { it.body?.string().orEmpty() }
+            }
+
+            if (!response.isSuccessful) {
+                Result.failure(
+                    OpenAiException(buildHttpError(response.code, body, config.apiKey)),
+                )
+            } else {
+                Result.success(parseContent(body))
+            }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            Result.failure(OpenAiException(mapNetworkError(error, config.apiKey), error))
+        }
+    }
+
+    private fun execute(config: ApiConfig, endpoint: String, payload: ChatRequest): Response {
+        log("POST $endpoint model=${config.model.trim()} key=${maskSecret(config.apiKey)}")
+        val request = Request.Builder()
+            .url(endpoint)
+            .header("Authorization", "Bearer ${config.apiKey}")
+            .header("Content-Type", "application/json")
+            .post(json.encodeToString(payload).toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return httpClient.newCall(request).execute()
+    }
+
+    private fun validate(config: ApiConfig): String? {
+        val baseUrl = config.baseUrl.trim()
+        if (baseUrl.isEmpty()) return "Base URL 不能为空，请填写 OpenAI 兼容接口地址。"
+        val lower = baseUrl.lowercase()
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            return "Base URL 必须以 http:// 或 https:// 开头。"
+        }
+        if (config.apiKey.isBlank()) return "API Key 不能为空。"
+        if (config.model.isBlank()) return "模型名称不能为空。"
+        return null
+    }
+
+    private fun buildHttpError(code: Int, body: String, apiKey: String): String {
+        val detail = redact(body, apiKey)
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(ERROR_BODY_MAX_LENGTH)
+        val summary = when (code) {
+            401, 403 -> "认证失败（HTTP $code）：请检查 API Key 是否正确，以及账号是否有该模型的权限。"
+            404 -> "接口不存在（HTTP 404）：请检查 Base URL，通常应类似 https://api.deepseek.com/v1。"
+            429 -> "请求被限流或额度不足（HTTP 429）：请稍后重试或检查账户余额。"
+            in 500..599 -> "服务端异常（HTTP $code）：服务暂时不可用，请稍后重试。"
+            else -> "请求失败（HTTP $code）。"
+        }
+        return if (detail.isBlank()) summary else "$summary 服务端返回：$detail"
+    }
+
+    private fun mapNetworkError(error: Exception, apiKey: String): String {
+        val detail = redact(error.message ?: error.javaClass.simpleName, apiKey)
+        return when (error) {
+            is SocketTimeoutException -> "连接超时：请检查网络、代理或稍后重试。"
+            is UnknownHostException -> "无法解析服务器地址：请检查 Base URL 和网络连接。"
+            is ConnectException -> "无法连接到服务器：请检查网络、代理或 Base URL。"
+            is IOException -> "网络请求失败：$detail"
+            is IllegalArgumentException -> "请求地址无效：$detail"
+            else -> "请求失败：$detail"
+        }
+    }
+
+    private fun parseContent(body: String): String {
+        if (body.isBlank()) return ""
+        val root = runCatching { json.parseToJsonElement(body) }.getOrNull() as? JsonObject ?: return ""
+        val choices = root["choices"] as? JsonArray ?: return ""
+        val first = choices.firstOrNull() as? JsonObject ?: return ""
+        val message = first["message"] as? JsonObject ?: return ""
+        val content = (message["content"] as? JsonPrimitive)?.contentOrNull
+        return content?.takeIf { it.isNotBlank() }
+            ?: (message["reasoning_content"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+    }
+
+    private fun previewOf(content: String): String {
+        val singleLine = content.replace(Regex("\\s+"), " ").trim()
+        return if (singleLine.length > PREVIEW_MAX_LENGTH) {
+            singleLine.take(PREVIEW_MAX_LENGTH) + "…"
+        } else {
+            singleLine
+        }
+    }
+
+    private fun redact(text: String, apiKey: String): String {
+        if (apiKey.isBlank()) return text
+        return text.replace(apiKey, maskSecret(apiKey))
+    }
+
+    private fun log(message: String) {
+        runCatching { logger(message) }
+    }
+
+    companion object {
+        const val PREVIEW_MAX_LENGTH = 120
+        private const val ERROR_BODY_MAX_LENGTH = 300
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .build()
+
+        fun defaultJson(): Json = Json {
+            ignoreUnknownKeys = true
+            isLenient = true
+            explicitNulls = false
+            encodeDefaults = true
+        }
+
+        /** Normalizes a user-entered base URL to a full `/chat/completions` endpoint. */
+        fun normalizeEndpoint(baseUrl: String): String {
+            val trimmed = baseUrl.trim().trimEnd('/')
+            return if (trimmed.endsWith("/chat/completions")) {
+                trimmed
+            } else {
+                "$trimmed/chat/completions"
+            }
+        }
+
+        /** Shows at most the first and last four characters; short secrets are fully masked. */
+        fun maskSecret(secret: String): String {
+            if (secret.length <= 8) return "****"
+            return secret.take(4) + "****" + secret.takeLast(4)
+        }
+    }
+
+    @Serializable
+    private data class ChatRequest(
+        val model: String,
+        val messages: List<ChatMessage>,
+        @SerialName("max_tokens") val maxTokens: Int,
+        val temperature: Double,
+        val stream: Boolean,
+        val thinking: ThinkingConfig? = null,
+    )
+
+    @Serializable
+    private data class ThinkingConfig(val type: String)
+}

@@ -1,0 +1,24 @@
+# Secrets — never commit
+.env
+.secrets/
+*.jks
+*.keystore
+signing.properties
+local.properties
+
+# Gradle / Android
+.gradle/
+.kotlin/
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.iml
+.idea/
+.DS_Store
+
+# Outputs
+*.apk
+*.aab
+*.ap_
+*.dex

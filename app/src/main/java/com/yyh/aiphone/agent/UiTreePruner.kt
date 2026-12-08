@@ -269,6 +269,9 @@ object UiTreePruner {
                 "UiTree",
                 "遍历完成 visited=$visited kept=${nodes.size} truncated=$truncated",
             )
+            if (nodes.isEmpty()) {
+                logWindowDump(windows)
+            }
             return ScreenSnapshot(
                 packageName = packageName,
                 windowClassName = windowClassName,
@@ -291,9 +294,25 @@ object UiTreePruner {
         }
     }
 
+    /**
+     * When both roots are empty, log every visible window type so an OEM-specific content window
+     * (system/profile/window-type) can be identified from the diagnostics.
+     */
+    private fun logWindowDump(windows: List<AccessibilityWindowInfo>) {
+        windows.forEach { window ->
+            val bounds = Rect()
+            safe(Unit) { window.getBoundsInScreen(bounds) }
+            AppLog.i(
+                "UiTree",
+                "窗口 id=${safe(-1) { window.id }} type=${safe(-1) { window.type }} " +
+                    "active=${safe(false) { window.isActive }} " +
+                    "layer=${safe(0) { window.layer }} bounds=$bounds",
+            )
+        }
+    }
+
     /** Maps a screen coordinate to 0..999, inclusive. Values outside the screen are clamped. */
-    fun normalize(value: Int, size: Int): Int {
-        if (size <= 1) return 0
+    fun normalize(value: Int, size: Int): Int {        if (size <= 1) return 0
         return ((value.toLong() * 999L) / (size - 1).toLong()).toInt().coerceIn(0, 999)
     }
 

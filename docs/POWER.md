@@ -47,7 +47,9 @@
 | --- | --- |
 | `packageNames` | `null`（读取所有窗口） |
 | `flags` | `FLAG_RETRIEVE_INTERACTIVE_WINDOWS \| FLAG_REPORT_VIEW_IDS \| FLAG_INCLUDE_NOT_IMPORTANT_VIEWS \| FLAG_REQUEST_ENHANCED_WEB_ACCESSIBILITY` |
-| `eventTypes` | `TYPE_WINDOW_STATE_CHANGED \| TYPE_WINDOW_CONTENT_CHANGED \| TYPE_WINDOWS_CHANGED` |
+| `eventTypes` | `TYPE_ALL_MASK`（对齐 AutoJs6；仅执行/抓取时） |
+
+> 无障碍 XML 不再声明 `isAccessibilityTool=true`（AutoJs6 同样不声明）。三星 One UI 在部分版本会把“声明为无障碍工具”的侧载服务按更严格的内容策略处理；不声明后由系统当作普通已启用的无障碍服务，配合 `packageNames=null` + 完整 flags 读取第三方 App 内容。Android 13+ 侧载如果开关变灰，仍需在应用信息里“允许受限设置”。
 
 - `onAccessibilityEvent` 在 RUNNING 下只刷新 `lastEventAtMillis`，不读树。树由 Agent 每一步按需调用 `captureSnapshot()`。
 - 任务结束必须调用 `endRun()`，把 `packageNames` 和 flags 恢复为 IDLE。幂等，可重复调用。

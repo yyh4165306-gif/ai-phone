@@ -73,7 +73,8 @@ class TriggerAccessibilityService : AccessibilityService() {
         startOverlay()
         AppLog.i(
             TAG,
-            "无障碍服务已连接：AutoJs6 兼容模式（全包内容可读，仅窗口状态事件）",
+            "无障碍服务已连接：AutoJs6 兼容模式（全包内容可读，仅窗口状态事件）" +
+                " isAccessibilityTool=${runCatching { serviceInfo?.isAccessibilityTool }.getOrNull()}",
         )
     }
 
@@ -159,14 +160,13 @@ class TriggerAccessibilityService : AccessibilityService() {
         }
 
         info.packageNames = null
-        info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
-            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
-            AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        // AutoJs6 also uses typeAllMask while reading. IDLE narrows it back to window-state only.
+        info.eventTypes = AccessibilityEvent.TYPES_ALL_MASK
         info.flags = FULL_FLAGS
-        info.notificationTimeout = NOTIFICATION_TIMEOUT_MS
+        info.notificationTimeout = 0L
         serviceInfo = info
         _state.update { it.copy(mode = RunMode.RUNNING) }
-        AppLog.i(TAG, "进入 RUNNING：放开全部窗口 flags=${info.flags}")
+        AppLog.i(TAG, "进入 RUNNING：typeAllMask flags=${info.flags}")
         return true
     }
 

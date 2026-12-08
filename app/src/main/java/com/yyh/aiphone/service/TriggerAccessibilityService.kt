@@ -8,12 +8,14 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import com.yyh.aiphone.agent.ScreenSnapshot
+import com.yyh.aiphone.agent.UiautomatorTreeParser
 import com.yyh.aiphone.agent.UiTreePruner
 import com.yyh.aiphone.data.SettingsRepository
 import com.yyh.aiphone.debug.AppLog
 import com.yyh.aiphone.ui.FloatingCapsuleManager
 import com.yyh.aiphone.ui.OverlayMode
 import com.yyh.aiphone.ui.OverlayStatusBus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -226,11 +228,14 @@ class TriggerAccessibilityService : AccessibilityService() {
                     }.getOrNull()
                 }
             }
+            if (snapshot == null || snapshot.nodes.isEmpty()) {
+                snapshot = captureViaUiautomatorFallback()
+            }
             snapshot?.let {
                 AppLog.i(
                     TAG,
                     "抓取完成 pkg=${it.packageName} nodes=${it.nodes.size} " +
-                        "truncated=${it.truncated}",
+                        "truncated=${it.truncated} source=${it.source}",
                 )
             }
             return snapshot
@@ -248,6 +253,48 @@ class TriggerAccessibilityService : AccessibilityService() {
                     )
                 }
             }
+        }
+    }
+
+    /**
+     * Android 17 advanced protection can hide every child of third-party windows from
+     * accessibility. When Shizuku is ready we run a one-shot `uiautomator dump` for the current
+     * screen, parse it with the same compact format, and discard the temporary file. This is only
+     * called after both accessibility reads returned empty, and it never keeps Shizuku bound.
+     */
+    private suspend fun captureViaUiautomatorFallback(): ScreenSnapshot? {
+        if (!ShizukuHelper.isReady()) {
+            AppLog.i(TAG, "无障碍树为空，Shizuku 未就绪，跳过 uiautomator 兜底")
+            return null
+        }
+        AppLog.i(TAG, "无障碍树为空，尝试 Shizuku uiautomator 兜底")
+        return try {
+            val xml = ShizukuHelper.dumpUiHierarchy() ?: run {
+                AppLog.w(TAG, "uiautomator 兜底未返回界面树")
+                return null
+            }
+            val metrics = resources.displayMetrics
+            val fallback = UiautomatorTreeParser.parse(
+                xml,
+                metrics.widthPixels,
+                metrics.heightPixels,
+            )
+            if (fallback == null || fallback.nodes.isEmpty()) {
+                AppLog.w(TAG, "uiautomator 兜底解析为空")
+                null
+            } else {
+                AppLog.i(
+                    TAG,
+                    "uiautomator 兜底成功 pkg=${fallback.packageName} " +
+                        "nodes=${fallback.nodes.size} source=${fallback.source}",
+                )
+                fallback
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            AppLog.w(TAG, "uiautomator 兜底失败: ${error.message}")
+            null
         }
     }
 

@@ -19,6 +19,7 @@
 - [x] 阶段一：工程脚手架、设置页、DataStore、OpenAI 兼容客户端、Shizuku 状态、应用内调试日志
 - [x] 阶段二：省电无障碍壳、无障碍树剪枝、无障碍截屏、按需 Shizuku 增强、待机事件计数
 - [x] 悬浮球 + 抓取面板：按需加载（QS 磁贴 / 设置按钮）、120 秒无操作自动收起、在其他 App 上抓取目标界面、截屏并分享、展示执行流程（流程接入待阶段三）
+- [x] Android 17 诊断与兜底：设置页显示高级保护状态；无障碍树为空且 Shizuku 就绪时，按需用 `uiautomator dump` 兜底
 - [ ] 阶段三：执行闭环、安全门控、悬浮胶囊、TTS、断点续传
 - [ ] 阶段四：Bixby 语音抢词
 
@@ -28,7 +29,7 @@
 
 - **API 配置**：Base URL、API Key、模型名，附带连通性测试。默认适配 DeepSeek：`https://api.deepseek.com/v1` + `deepseek-flash`。
 - **模型策略**：默认关闭思考模式、卡死自动开启思考、视觉截图兜底。
-- **权限状态**：无障碍服务三态（未开启 / 已连接 · 待机 / 运行中）、待机事件计数与重置、悬浮球按需加载开关与「立即显示悬浮球」按钮、QS 磁贴说明、Shizuku 状态与授权入口、按需 Shizuku 增强开关、Bixby 抢词开关。
+- **权限状态**：无障碍服务三态（未开启 / 已连接 · 待机 / 运行中）、待机事件计数与重置、Android 17+ 高级保护状态（开启时红色警告并可跳转安全设置）、悬浮球按需加载开关与「立即显示悬浮球」按钮、QS 磁贴说明、Shizuku 状态与授权入口、按需 Shizuku 增强开关、Bixby 抢词开关。
 - **调试**：抓取当前界面（只抓 AI Phone 自己）、截屏测试、应用内实时日志、崩溃日志、一键导出诊断包（自动隐藏 API Key），无需 adb。
 
 ## 无障碍开启方式
@@ -39,10 +40,17 @@
 4. 调试版包名是 `com.yyh.aiphone.debug`，发布版是 `com.yyh.aiphone`，两者需要在系统里分别授权。
 5. 如果被三星省电策略关闭，可把 AI Phone 加入「永不休眠的应用」；更多建议见 [docs/POWER.md](docs/POWER.md)。
 
+## Android 17 高级保护与界面树兜底
+
+- Android 17 / One UI 的三星「高级保护（Advanced Protection）」可能把第三方 App 的窗口内容对无障碍隐藏，表现为微信窗口 `childCount=0`、`bounds=Rect(0,0-0,0)`。设置页「权限与状态」会显示「高级保护（Android 17+）：开启 / 关闭 / 不可用」；开启时按提示到系统安全设置关闭后再抓取。
+- 无障碍连续抓取两次都为空、且 Shizuku 已就绪时，App 会自动改用 Shizuku 执行一次 `uiautomator dump`，解析后按同样的紧凑格式展示；结果面板会标记 `via uiautomator`。
+- 兜底只在用户点「抓取当前界面 / 抓取」时发生，复用现有的短生命周期 Shizuku UserService，用完立即 `destroy()` + `unbind`，不常驻、不新增通知。
+- 若仍为空，请确认目标 App 不在 Secure Folder / 应用分身中（这类空间对主用户的无障碍和 uiautomator 都不可见）。
+
 ## 诊断与截屏测试
 
 1. 打开 App → 设置页底部「调试与诊断」。
-2. 「抓取当前界面」会临时读取一次无障碍树，用等宽文本弹窗展示，可复制；读取完立即恢复待机配置。
+2. 「抓取当前界面」会临时读取一次无障碍树，用等宽文本弹窗展示，可复制；读取完立即恢复待机配置。若无障碍树为空且 Shizuku 已就绪，会自动尝试一次 `uiautomator dump` 兜底，结果面板标记 `via uiautomator`。
 3. 「截屏测试」优先走无障碍原生截屏；开启「Shizuku 增强（按需截屏）」且 Shizuku 已就绪时改走 Shizuku `screencap`。成功后自动打开系统分享，黑帧会额外提示。
 4. 「修复无障碍」仅在 Shizuku 增强开启且 Shizuku 已就绪时显示，通过 Shizuku 把本 App 追加到 `enabled_accessibility_services`，不会清空其他无障碍服务。
 5. 「导出诊断包」会生成一个 zip（设备信息、设置快照、日志、崩溃记录），通过系统分享发送即可。
@@ -64,7 +72,7 @@
 
 1. 安装 [Shizuku](https://shizuku.rikka.app/) 并按官方指引启动（无线调试或 adb 启动一次）。
 2. 打开 AI Phone 设置页，点击 Shizuku 状态旁的「授权」。
-3. 阶段二起，Shizuku 只在你点击「截屏测试」或「修复无障碍」时按需 bind，用完立即 destroy + unbind，不注册常驻 UserService。Shizuku 自身的常驻通知与本 App 无关。
+3. 阶段二起，Shizuku 只在你点击「截屏测试」「修复无障碍」或触发 uiautomator 抓取兜底时按需 bind，用完立即 destroy + unbind，不注册常驻 UserService。Shizuku 自身的常驻通知与本 App 无关。
 
 ## 耗电
 

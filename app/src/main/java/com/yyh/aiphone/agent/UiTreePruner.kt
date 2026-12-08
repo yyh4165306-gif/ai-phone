@@ -47,9 +47,12 @@ data class ScreenSnapshot(
     val nodes: List<UiNode>,
     val truncated: Boolean,
     val timestampMillis: Long,
+    /** Where the tree came from: "accessibility" (default) or "uiautomator". */
+    val source: String = "accessibility",
 ) {
     fun formatForPrompt(): String = buildString {
         append("app: ${packageName ?: "(未知)"} | screen ${width}x$height")
+        if (source == "uiautomator") append(" | via uiautomator")
         for (node in nodes) {
             append('\n')
             append(UiTreePruner.formatNode(node))

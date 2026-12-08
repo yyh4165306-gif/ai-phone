@@ -231,19 +231,20 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
             val snapshot = service.captureSnapshot(80)
             if (snapshot == null || snapshot.nodes.isEmpty()) {
                 AppLog.w(TAG, "抓取失败: 空树")
-                showToast("未抓到界面：请确认无障碍已开启，并先打开目标 App")
+                showToast(EMPTY_TREE_HINT)
                 OverlayStatusBus.update(
                     mode = OverlayMode.ERROR,
                     title = "抓取失败",
-                    detail = "界面树为空",
+                    detail = EMPTY_TREE_HINT,
                 )
                 return
             }
 
             val packageName = snapshot.packageName ?: "未知应用"
             val nodeCount = snapshot.nodes.size
+            val sourceSuffix = if (snapshot.source == "uiautomator") " · via uiautomator" else ""
             resultText = snapshot.formatForPrompt()
-            showResultPanel(resultText, "app: $packageName · $nodeCount 节点")
+            showResultPanel(resultText, "app: $packageName · $nodeCount 节点$sourceSuffix")
             reopenStatusPanel = false
             OverlayStatusBus.update(
                 mode = if (previousMode == OverlayMode.RUNNING) {
@@ -254,17 +255,17 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
                 title = "已抓取 $nodeCount 个节点",
                 detail = packageName,
             )
-            OverlayStatusBus.appendStep("抓取界面: $packageName · $nodeCount 节点")
-            AppLog.i(TAG, "抓取 pkg=$packageName nodes=$nodeCount")
+            OverlayStatusBus.appendStep("抓取界面: $packageName · $nodeCount 节点$sourceSuffix")
+            AppLog.i(TAG, "抓取 pkg=$packageName nodes=$nodeCount source=${snapshot.source}")
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
             AppLog.e(TAG, "抓取界面异常: ${error.message}", error)
-            showToast("未抓到界面：请确认无障碍已开启，并先打开目标 App")
+            showToast(EMPTY_TREE_HINT)
             OverlayStatusBus.update(
                 mode = OverlayMode.ERROR,
                 title = "抓取失败",
-                detail = error.message ?: "未知错误",
+                detail = EMPTY_TREE_HINT,
             )
         } finally {
             bubble?.visibility = previousBubbleVisibility
@@ -913,6 +914,9 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         const val AUTO_HIDE_MS = 120_000L
         const val HIDE_BEFORE_SCREENSHOT_MS = 120L
         const val HIDE_BEFORE_CAPTURE_MS = 150L
+        const val EMPTY_TREE_HINT =
+            "界面树为空。可尝试：1) 关闭三星高级保护；2) 用 Shizuku 增强（uiautomator 兜底）；" +
+                "3) 确认微信不在 Secure Folder/应用分身。"
 
         const val BASE_FLAGS = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or

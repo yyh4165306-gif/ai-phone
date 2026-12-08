@@ -81,6 +81,7 @@ fun SettingsScreen(
     val exportState by viewModel.exportState.collectAsStateWithLifecycle()
     val shizukuStatus by viewModel.shizukuStatus.collectAsStateWithLifecycle()
     val accessibilityEnabled by viewModel.accessibilityEnabled.collectAsStateWithLifecycle()
+    val advancedProtection by viewModel.advancedProtection.collectAsStateWithLifecycle()
     val crashLogCount by viewModel.crashLogCount.collectAsStateWithLifecycle()
     val serviceState by viewModel.serviceState.collectAsStateWithLifecycle()
     val shizukuEnhanced by viewModel.shizukuEnhanced.collectAsStateWithLifecycle()
@@ -318,6 +319,57 @@ fun SettingsScreen(
                         color = warningColor,
                     )
                 }
+                HorizontalDivider()
+                val advancedProtectionStatus = when (advancedProtection) {
+                    true -> "开启"
+                    false -> "关闭"
+                    null -> "不可用"
+                }
+                val advancedProtectionColor = when (advancedProtection) {
+                    true -> dangerColor
+                    false -> successColor
+                    null -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .background(advancedProtectionColor, CircleShape),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "高级保护（Android 17+）",
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        Text(
+                            text = advancedProtectionStatus,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = advancedProtectionColor,
+                        )
+                    }
+                    if (advancedProtection == true) {
+                        TextButton(onClick = viewModel::openAdvancedProtectionSettings) {
+                            Text("去安全设置")
+                        }
+                    }
+                }
+                Text(
+                    text = if (advancedProtection == true) {
+                        "高级保护可能隐藏第三方 App 的无障碍内容（微信抓取为空时可优先关闭它）"
+                    } else {
+                        "Android 17 高级保护可能限制无障碍读取；如抓取为空请检查此项"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (advancedProtection == true) {
+                        dangerColor
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
                 HorizontalDivider()
                 SwitchRow(
                     title = "悬浮球（按需加载）",

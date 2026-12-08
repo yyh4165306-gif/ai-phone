@@ -26,6 +26,7 @@ object ShizukuHelper {
     private const val TAG = "ShizukuHelper"
     private const val SERVICE_VERSION = 1
     private const val BIND_TIMEOUT_MS = 8_000L
+    private const val UI_DUMP_PATH = "/data/local/tmp/aiphone_ui.xml"
 
     @Volatile
     private var appContext: Context? = null
@@ -57,6 +58,47 @@ object ShizukuHelper {
         throw error
     } catch (error: Exception) {
         AppLog.w(TAG, "Shizuku 截屏失败: ${error.message}")
+        null
+    }
+
+    /**
+     * Dumps the current UI hierarchy through `uiautomator dump`, then reads and removes the
+     * temporary file. Used only as a fallback when accessibility returns an empty tree.
+     *
+     * It runs in the same short-lived UserService as the other Shizuku helpers: no resident
+     * service, no notification, and the service is destroyed/unbound as soon as this returns.
+     */
+    suspend fun dumpUiHierarchy(): String? = try {
+        withUserService { service ->
+            val dumpOutput = runCatching {
+                service.exec("uiautomator dump $UI_DUMP_PATH 2>&1")
+            }.getOrNull().orEmpty()
+            if (!dumpOutput.contains("dumped", ignoreCase = true)) {
+                AppLog.w(TAG, "uiautomator dump 未成功: ${dumpOutput.take(300)}")
+                runCatching { service.exec("rm -f $UI_DUMP_PATH") }
+                return@withUserService null
+            }
+
+            try {
+                val xml = runCatching {
+                    service.exec("cat $UI_DUMP_PATH")
+                }.getOrNull()
+                if (xml == null || !xml.contains("<hierarchy")) {
+                    AppLog.w(TAG, "uiautomator dump 文件读取失败")
+                    null
+                } else {
+                    AppLog.i(TAG, "uiautomator dump 成功: ${xml.length} chars")
+                    xml
+                }
+            } finally {
+                runCatching { service.exec("rm -f $UI_DUMP_PATH") }
+                    .onFailure { AppLog.w(TAG, "清理 uiautomator dump 失败: ${it.message}") }
+            }
+        }
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        AppLog.w(TAG, "uiautomator 兜底失败: ${error.message}")
         null
     }
 

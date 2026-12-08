@@ -1,7 +1,9 @@
 package com.yyh.aiphone.ui
 
 import android.app.Application
+import android.content.Intent
 import android.graphics.BitmapFactory
+import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.yyh.aiphone.agent.ApiConfig
@@ -14,6 +16,7 @@ import com.yyh.aiphone.debug.CrashHandler
 import com.yyh.aiphone.debug.DiagnosticsExporter
 import com.yyh.aiphone.service.AccessibilityScreenCapture
 import com.yyh.aiphone.service.AccessibilityStatus
+import com.yyh.aiphone.service.AdvancedProtectionHelper
 import com.yyh.aiphone.service.ScreenshotResult
 import com.yyh.aiphone.service.ServiceState
 import com.yyh.aiphone.service.ShizukuHelper
@@ -102,6 +105,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val _accessibilityEnabled = MutableStateFlow(AccessibilityStatus.isEnabled(appContext))
     val accessibilityEnabled: StateFlow<Boolean> = _accessibilityEnabled.asStateFlow()
 
+    private val _advancedProtection = MutableStateFlow<Boolean?>(null)
+    val advancedProtection: StateFlow<Boolean?> = _advancedProtection.asStateFlow()
+
     private val _crashLogCount = MutableStateFlow(0)
     val crashLogCount: StateFlow<Int> = _crashLogCount.asStateFlow()
 
@@ -126,6 +132,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun refreshSystemStatus() {
         ShizukuManager.refresh(appContext)
         _accessibilityEnabled.value = AccessibilityStatus.isEnabled(appContext)
+        _advancedProtection.value = AdvancedProtectionHelper.isEnabled(appContext)
         viewModelScope.launch(Dispatchers.IO) {
             _crashLogCount.value = CrashHandler.listCrashLogs(appContext).size
         }
@@ -371,6 +378,17 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun openAccessibilitySettings() {
         AccessibilityStatus.openSettings(appContext)
+    }
+
+    /** Opens the system security page where Android 17's advanced protection toggle lives. */
+    fun openAdvancedProtectionSettings() {
+        val intent = Intent(Settings.ACTION_SECURITY_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { appContext.startActivity(intent) }
+            .onFailure {
+                AppLog.w("Settings", "打开安全设置失败: ${it.message}")
+                _repairMessage.value = "无法打开系统安全设置，请手动进入设置 → 安全与隐私"
+            }
     }
 
     private suspend fun captureScreenshotViaShizuku(): ScreenshotUiState {

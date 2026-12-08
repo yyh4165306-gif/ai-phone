@@ -1,6 +1,6 @@
 # 待机与耗电设计（阶段二）
 
-目标设备：三星 Galaxy S23 Ultra（港版系统，Android 15/16，免 Root，Knox 0x0）。
+目标设备：三星 Galaxy S23 Ultra（港版系统，Android 15/16/17，免 Root，Knox 0x0）。
 硬性目标：正常待机一天，AI Phone 自身耗电 **< 1%**。
 
 本文只描述阶段二已经落地的能力。执行引擎、人工确认胶囊、TTS、Bixby 文本抓取等后续阶段不会改变待机基线：所有重活都必须在显式触发后按需启动，结束即释放。
@@ -138,7 +138,15 @@
 - 位置保存在 `SharedPreferences("overlay_prefs")`，下次加载时恢复。
 - 悬浮球加载期间不改变 IDLE 的 `packageNames` / `eventTypes` / `flags`，也不改变待机事件计数逻辑。
 
-## 9. 明确不做的事
+## 9. Android 17 高级保护与 uiautomator 兜底
+
+- 三星 Android 17 的「高级保护（Advanced Protection）」可能让第三方 App 的窗口对无障碍隐藏，实测微信会出现 `rootInActiveWindow` / 窗口根 `childCount=0`、`visible=false`、`bounds=Rect(0,0-0,0)`。设置页通过反射读取系统状态，显示「高级保护（Android 17+）：开启 / 关闭 / 不可用」；开启时给出红色警告与「去安全设置」入口。
+- 抓取仍优先走无障碍：连续两次为空且 Shizuku READY 时，才调用一次 `uiautomator dump /data/local/tmp/aiphone_ui.xml`（stderr 合并），输出包含 `dumped` 后 `cat` 读取，再删除临时文件；解析结果标记 `via uiautomator`。
+- 该兜底属于显式抓取动作：只在用户点击「抓取当前界面」时发生（后续 Agent 每步抓取同样适用），复用短生命周期 UserService，结束立即 `destroy()` + `unbindUserService()`。不常驻、不新增通知、不改变 IDLE 配置或待机计数。
+- 兜底不保证一定成功：Android 17 仍可能受高级保护、Secure Folder / 应用分身限制。抓取失败面板会提示依次关闭高级保护、开启 Shizuku 增强、确认微信不在隔离空间。
+- 不改变现有 AutoJs6 兼容无障碍配置和按需悬浮球行为。
+
+## 10. 明确不做的事
 
 - 不新增前台服务、常驻通知、AlarmManager、JobScheduler、轮询、WebSocket、常驻 WakeLock。
 - 不在待机态创建悬浮窗口、遍历无障碍树或截屏。

@@ -27,7 +27,9 @@ import com.yyh.aiphone.debug.AppLog
 import com.yyh.aiphone.debug.DiagnosticsExporter
 import com.yyh.aiphone.service.AccessibilityScreenCapture
 import com.yyh.aiphone.service.ScreenshotResult
+import com.yyh.aiphone.service.SelectToSpeakController
 import com.yyh.aiphone.service.TriggerAccessibilityService
+import com.yyh.aiphone.service.WechatCompatStatus
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
@@ -250,7 +252,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
                         return
                     }
                     is VisionFallback.Failure -> {
-                        val message = "${fallback.message}\n\n$EMPTY_TREE_HINT"
+                        val message = "${fallback.message}\n\n${emptyTreeHint()}"
                         AppLog.w(TAG, "视觉兜底失败: ${fallback.message}")
                         showToast(message)
                         OverlayStatusBus.update(
@@ -261,7 +263,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
                         return
                     }
                     VisionFallback.Disabled -> {
-                        val hint = EMPTY_TREE_HINT
+                        val hint = emptyTreeHint()
                         showToast(hint)
                         OverlayStatusBus.update(
                             mode = OverlayMode.ERROR,
@@ -294,7 +296,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
             throw error
         } catch (error: Exception) {
             AppLog.e(TAG, "抓取界面异常: ${error.message}", error)
-            val hint = EMPTY_TREE_HINT
+            val hint = emptyTreeHint()
             showToast(hint)
             OverlayStatusBus.update(
                 mode = OverlayMode.ERROR,
@@ -1004,6 +1006,24 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         Toast.makeText(service, message, Toast.LENGTH_LONG).show()
     }
 
+    /**
+     * Empty-tree hint with the current WeChat compatibility state. Computing it only reads the
+     * enabled-service list; it never enables SST or changes any system setting.
+     */
+    private fun emptyTreeHint(): String {
+        val sstHint = when (SelectToSpeakController.status(service)) {
+            WechatCompatStatus.NEED_PERMISSION ->
+                "微信兼容需要一次性授权 WRITE_SECURE_SETTINGS（可用 Shizuku 或 adb）。"
+            WechatCompatStatus.NOT_INSTALLED ->
+                "系统未安装随选朗读，将使用视觉兜底。"
+            WechatCompatStatus.READY ->
+                "SST 自动切换失败，已尝试视觉兜底。"
+            WechatCompatStatus.ENABLED ->
+                "SST 当前已开启但仍为空，已尝试视觉兜底。"
+        }
+        return "$sstHint\n\n$BASE_EMPTY_TREE_HINT"
+    }
+
     /** Standard scroll view whose measured height never exceeds [maxHeightPx]. */
     private class MaxHeightScrollView(
         context: Context,
@@ -1030,8 +1050,8 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         const val AUTO_HIDE_MS = 120_000L
         const val HIDE_BEFORE_SCREENSHOT_MS = 120L
         const val HIDE_BEFORE_CAPTURE_MS = 150L
-        const val EMPTY_TREE_HINT =
-            "界面树为空。可尝试：1) 关闭三星高级保护；2) 用 Shizuku 增强（uiautomator 兜底）；" +
+        const val BASE_EMPTY_TREE_HINT =
+            "可尝试：1) 关闭三星高级保护；2) 用 Shizuku 增强（uiautomator 兜底）；" +
                 "3) 确认微信不在 Secure Folder/应用分身。"
 
         const val BASE_FLAGS = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or

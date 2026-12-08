@@ -1,14 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- API 36+ only; ignored by older systems. Read reflectively in AdvancedProtectionHelper. -->
     <uses-permission android:name="android.permission.QUERY_ADVANCED_PROTECTION_MODE" />
+    <!-- Development permission, granted once via adb or Shizuku; used only for temporary SST. -->
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
 
-    <!-- Android 11+ package visibility: needed to detect whether Shizuku is installed. -->
+    <!-- Android 11+ package visibility: Shizuku and the system Select to Speak package. -->
     <queries>
         <package android:name="moe.shizuku.privileged.api" />
+        <package android:name="com.google.android.marvin.talkback" />
     </queries>
 
     <application

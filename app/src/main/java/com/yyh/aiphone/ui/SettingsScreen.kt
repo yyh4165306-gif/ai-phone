@@ -66,6 +66,7 @@ import com.yyh.aiphone.data.AppSettings
 import com.yyh.aiphone.debug.AppLog
 import com.yyh.aiphone.service.RunMode
 import com.yyh.aiphone.service.ShizukuStatus
+import com.yyh.aiphone.service.WechatCompatStatus
 import kotlinx.coroutines.launch
 
 @Composable
@@ -82,6 +83,7 @@ fun SettingsScreen(
     val shizukuStatus by viewModel.shizukuStatus.collectAsStateWithLifecycle()
     val accessibilityEnabled by viewModel.accessibilityEnabled.collectAsStateWithLifecycle()
     val advancedProtection by viewModel.advancedProtection.collectAsStateWithLifecycle()
+    val wechatCompatStatus by viewModel.wechatCompatStatus.collectAsStateWithLifecycle()
     val crashLogCount by viewModel.crashLogCount.collectAsStateWithLifecycle()
     val serviceState by viewModel.serviceState.collectAsStateWithLifecycle()
     val shizukuEnhanced by viewModel.shizukuEnhanced.collectAsStateWithLifecycle()
@@ -376,6 +378,54 @@ fun SettingsScreen(
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
+                )
+                HorizontalDivider()
+                val wechatStatusText = when (wechatCompatStatus) {
+                    WechatCompatStatus.READY -> "自动（抓取时临时开启，结束恢复）"
+                    WechatCompatStatus.NEED_PERMISSION ->
+                        "需要一次性授权 WRITE_SECURE_SETTINGS（可用 Shizuku 或 adb）"
+                    WechatCompatStatus.NOT_INSTALLED -> "系统未安装随选朗读，将使用视觉兜底"
+                    WechatCompatStatus.ENABLED -> "已开启（临时开启会在结束恢复；手动开启保持）"
+                }
+                val wechatStatusColor = when (wechatCompatStatus) {
+                    WechatCompatStatus.READY, WechatCompatStatus.ENABLED -> successColor
+                    WechatCompatStatus.NEED_PERMISSION -> warningColor
+                    WechatCompatStatus.NOT_INSTALLED -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .background(wechatStatusColor, CircleShape),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "微信兼容（自动随选朗读）",
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        Text(
+                            text = wechatStatusText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = wechatStatusColor,
+                        )
+                    }
+                    if (wechatCompatStatus == WechatCompatStatus.NEED_PERMISSION &&
+                        shizukuStatus == ShizukuStatus.READY
+                    ) {
+                        TextButton(onClick = viewModel::grantWechatCompatPermission) {
+                            Text("用 Shizuku 授权")
+                        }
+                    }
+                }
+                Text(
+                    text = "平时保持关闭；仅抓取微信且界面树为空时临时开启系统随选朗读，" +
+                        "抓完或任务结束立即恢复原无障碍列表。不使用第三方 App，不常驻、不发通知。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 HorizontalDivider()
                 SwitchRow(

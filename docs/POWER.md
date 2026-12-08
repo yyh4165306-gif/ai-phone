@@ -12,6 +12,7 @@
 - 待机时无障碍服务不限制 `packageNames`（AutoJs6 兼容），但只订阅 `TYPE_WINDOW_STATE_CHANGED`；代码层只处理 Bixby 事件。用户刷微信、看视频、息屏时，不做树遍历或截屏。
 - 收到待机事件时只做两件事：计数、按包名变化写一条 DEBUG 日志。**绝不遍历无障碍树、绝不截屏、绝不联网**。
 - 截屏只在用户点击按钮（「截屏测试 / 截屏并分享」，或抓取时树为空触发视觉兜底）时发生；视觉兜底每次抓取最多一次网络请求。Shizuku 只在按钮触发时短暂 bind，用完立即 `destroy()` + `unbindUserService()`。
+- 微信兼容只在「目标为微信且无障碍树为空」时临时启用系统随选朗读（SST），拿到树后手动抓取立即恢复、真实任务在 `endRun()` 恢复；SST 平时保持关闭，不常驻、不轮询、不发通知。
 - 无障碍树只在显式抓取（调试按钮或后续 Agent 步骤）时读取，且读取后立即恢复 IDLE。
 
 ## 2. IDLE（待机态）配置
@@ -153,21 +154,32 @@
 ## 9. Android 17 高级保护与 uiautomator 兜底
 
 - 三星 Android 17 的「高级保护（Advanced Protection）」可能让第三方 App 的窗口对无障碍隐藏，实测微信会出现 `rootInActiveWindow` / 窗口根 `childCount=0`、`visible=false`、`bounds=Rect(0,0-0,0)`。设置页通过反射读取系统状态，显示「高级保护（Android 17+）：开启 / 关闭 / 不可用」；开启时给出红色警告与「去安全设置」入口。
-- 抓取仍优先走无障碍：连续两次为空且 Shizuku READY 时，才调用一次 `uiautomator dump /data/local/tmp/aiphone_ui.xml`（stderr 合并），输出包含 `dumped` 后 `cat` 读取，再删除临时文件；解析结果标记 `via uiautomator`。
+- 抓取仍优先走无障碍：连续两次为空且目标为微信时，先临时启用 SST 重试（见第 10 节）；SST 仍失败并已恢复后，若 Shizuku READY，才调用一次 `uiautomator dump /data/local/tmp/aiphone_ui.xml`（stderr 合并），输出包含 `dumped` 后 `cat` 读取，再删除临时文件；解析结果标记 `via uiautomator`。
 - 若无障碍树与 uiautomator 都为空，「视觉截图兜底」开启时（默认开启）再执行一次系统无障碍截屏 + 视觉模型识别，结果面板标记 `vision · 模型 · 宽x高`。该调用需要用户配置支持图片输入的 Base URL / Key / Model，图片会上传到该 Base URL；不依赖 Shizuku。
 - 视觉兜底截图若全黑（`FLAG_SECURE` / 高级保护限制），直接提示不可用，不上传、不重试；每次抓取失败后仍只显示错误，不会循环调用。
 - 该兜底属于显式抓取动作：只在用户点击「抓取当前界面」时发生（后续 Agent 每步抓取同样适用）。uiautomator 兜底复用短生命周期 UserService，结束立即 `destroy()` + `unbindUserService()`；视觉兜底只在本轮抓取内发起一次请求。两者都不常驻、不新增通知、不改变 IDLE 配置或待机计数。
 - 兜底不保证一定成功：Android 17 仍可能受高级保护、Secure Folder / 应用分身限制。抓取失败面板会提示依次关闭高级保护、开启 Shizuku 增强、确认微信不在隔离空间。
 - 不改变现有 AutoJs6 兼容无障碍配置和按需悬浮球行为。
 
-## 10. 微信 8.0.55+ 界面树问题与兜底顺序
+## 10. 微信 8.0.55+ 界面树问题与自动随选朗读
 
-- 微信 8.0.55+ 在部分三星机型上会隐藏或打乱无障碍 UI 树，表现为悬浮球抓取为空、节点错乱或坐标异常。
-- **优先：视觉截图兜底**（0.3.10 已内置，0.3.13 修复）。树为空时用无障碍截屏 + 视觉模型识别元素，不需要 Shizuku；截图只上传到当前 Base URL，不落盘。默认关闭思考，并支持服务端拒绝 `thinking` 时重试、以及从 `reasoning_content` 提取元素列表。
-- **检查系统限制**：关闭三星高级保护；确认微信不在 Secure Folder / 应用分身中。
-- **Shizuku `uiautomator dump`（可选）**：Shizuku 就绪且树为空时按需执行一次，用完立即解绑。
+- 微信 8.0.55+（真机实测 8.0.79）在部分三星机型上会隐藏无障碍 UI 树：SST 关闭时微信窗口 root `childCount=0`、`visible=false`、`bounds=0`，shell `uiautomator` 也只有一个 0x0 根；启用系统「随选朗读（Select to Speak）」后，本 App 的无障碍服务可直接拿到完整窗口树。
+- **任务级兼容，不是常驻开关**：只有抓取目标为 `com.tencent.mm` 且无障碍树为空时，`SelectToSpeakController` 才读取当前 `enabled_accessibility_services`，追加
+  `com.google.android.marvin.talkback/com.google.android.accessibility.selecttospeak.SelectToSpeakService`，并保持 `accessibility_enabled=1`。
+- **时序**：
+  1. 追加 SST 后，调用 `GLOBAL_ACTION_QUICK_SETTINGS` 打开快捷设置、再 `GLOBAL_ACTION_BACK` 关闭，制造一次系统窗口焦点切换（从后台 startActivity 拉起微信会被 Android 限制，不能用作刷新）。
+  2. 等待 1500ms 后重试无障碍剪枝；仍为空则再等 600ms 重试一次，并校验抓到的包名必须是 `com.tencent.mm`（避免误抓 launcher/recents）。
+  3. 成功：记录启用前的 enabled list，并记录日志 `SST 兼容抓取成功`。
+  4. 手动/悬浮球抓取：`captureSnapshot` 的 `finally` 中立即恢复原列表并清空记录，拍完即回到普通状态。
+  5. 真实任务（`wasRunning == true`）：运行期间保持 SST；`endRun()` 恢复。`onUnbind` / `onDestroy` 也会尽力恢复，避免系统停留在 SST 开启状态。
+  6. 用户本来手动开着 SST：只读取，不记录、不恢复、不关闭。
+  7. 仍为空或抓到非微信窗口：先恢复 SST，再进入原有 Shizuku `uiautomator dump` / 视觉兜底。
+- **权限**：写系统设置需要一次性 `WRITE_SECURE_SETTINGS`（signature/privileged/development，不能运行时申请）。可用
+  `adb shell pm grant com.yyh.aiphone android.permission.WRITE_SECURE_SETTINGS`，或在设置页用已就绪的 Shizuku 执行
+  `pm grant <包名> android.permission.WRITE_SECURE_SETTINGS`。未授权且 Shizuku 未就绪时跳过 SST，继续视觉兜底，不崩溃。
+- **耗电边界**：SST 只在上述抓取窗口内开启，QS 窗口切换 + 两次重试上限约 2.5~3 秒；失败立即恢复。没有常驻监听、通知、轮询或第三方 App；不删除/清空其他无障碍服务。SST 自身在短暂开启期间由系统托管，任务结束即关闭。
+- 设置页「权限与状态」显示 `READY`（自动）/ `NEED_PERMISSION`（需一次性授权）/ `NOT_INSTALLED`（视觉兜底）/ `ENABLED`（用户手动开启），不提供“一直开启”开关。
 - **不建议**：改包名 / 伪造无障碍白名单。会破坏应用签名与后续更新，并可能影响 Shizuku 授权，风险高，本 App 不提供此类方案。
-- 0.3.13 撤掉了「随选朗读 / 屏幕朗读」入口：开启它会改变系统辅助功能状态、影响日常使用，因此不再检测、引导或推荐；设置页不再显示该状态，诊断包也不再记录相关服务列表。视觉兜底、uiautomator 兜底、悬浮球和待机逻辑均不受影响。
 
 ## 11. 明确不做的事
 

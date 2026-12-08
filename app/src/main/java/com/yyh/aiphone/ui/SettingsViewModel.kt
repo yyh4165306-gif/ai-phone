@@ -18,11 +18,13 @@ import com.yyh.aiphone.service.AccessibilityScreenCapture
 import com.yyh.aiphone.service.AccessibilityStatus
 import com.yyh.aiphone.service.AdvancedProtectionHelper
 import com.yyh.aiphone.service.ScreenshotResult
+import com.yyh.aiphone.service.SelectToSpeakController
 import com.yyh.aiphone.service.ServiceState
 import com.yyh.aiphone.service.ShizukuHelper
 import com.yyh.aiphone.service.ShizukuManager
 import com.yyh.aiphone.service.ShizukuStatus
 import com.yyh.aiphone.service.TriggerAccessibilityService
+import com.yyh.aiphone.service.WechatCompatStatus
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -108,6 +110,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val _advancedProtection = MutableStateFlow<Boolean?>(null)
     val advancedProtection: StateFlow<Boolean?> = _advancedProtection.asStateFlow()
 
+    private val _wechatCompatStatus =
+        MutableStateFlow(SelectToSpeakController.status(appContext))
+    val wechatCompatStatus: StateFlow<WechatCompatStatus> = _wechatCompatStatus.asStateFlow()
+
     private val _crashLogCount = MutableStateFlow(0)
     val crashLogCount: StateFlow<Int> = _crashLogCount.asStateFlow()
 
@@ -133,6 +139,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         ShizukuManager.refresh(appContext)
         _accessibilityEnabled.value = AccessibilityStatus.isEnabled(appContext)
         _advancedProtection.value = AdvancedProtectionHelper.isEnabled(appContext)
+        _wechatCompatStatus.value = SelectToSpeakController.status(appContext)
         viewModelScope.launch(Dispatchers.IO) {
             _crashLogCount.value = CrashHandler.listCrashLogs(appContext).size
         }
@@ -244,8 +251,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             try {
                 val snapshot = service.captureSnapshot()
-                val text = snapshot?.formatForPrompt()
-                    ?: "未能读取当前界面：无障碍树为空，或系统限制了窗口读取。"
+                val text = snapshot
+                    ?.takeIf { it.nodes.isNotEmpty() }
+                    ?.formatForPrompt()
+                    ?: emptyTreeMessage()
                 _treeSnapshot.value = text
                 AppLog.i("Snapshot", "抓取当前界面:\n${text.take(2000)}")
             } catch (error: CancellationException) {
@@ -314,6 +323,31 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             }
             refreshSystemStatus()
         }
+    }
+
+    /** One-time grant for WeChat compatibility; Shizuku runs the same command as adb. */
+    fun grantWechatCompatPermission() {
+        viewModelScope.launch {
+            val granted = SelectToSpeakController.grantControlViaShizuku(appContext)
+            _repairMessage.value = if (granted) {
+                "已授予 WRITE_SECURE_SETTINGS，微信兼容已就绪"
+            } else {
+                "授权失败：请确认 Shizuku 已运行并授权，或改用 adb 授权"
+            }
+            refreshSystemStatus()
+        }
+    }
+
+    private fun emptyTreeMessage(): String {
+        val prefix = when (_wechatCompatStatus.value) {
+            WechatCompatStatus.NEED_PERMISSION ->
+                "微信兼容需要一次性授权 WRITE_SECURE_SETTINGS（可用 Shizuku 或 adb）。"
+            WechatCompatStatus.NOT_INSTALLED ->
+                "系统未安装随选朗读，将使用视觉兜底。"
+            WechatCompatStatus.READY, WechatCompatStatus.ENABLED ->
+                "SST 自动切换失败，已尝试视觉兜底。"
+        }
+        return "未能读取当前界面：无障碍树为空。$prefix"
     }
 
     fun consumeRepairMessage() {

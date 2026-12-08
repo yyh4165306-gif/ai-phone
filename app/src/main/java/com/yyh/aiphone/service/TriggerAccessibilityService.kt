@@ -55,6 +55,10 @@ class TriggerAccessibilityService : AccessibilityService() {
     private var overlayManager: FloatingCapsuleManager? = null
     @Volatile
     private var lastRunEndedAt: Long = 0L
+    @Volatile
+    private var sstRestoreList: String? = null
+    @Volatile
+    private var sstEnabledByUs: Boolean = false
 
     val overlay: FloatingCapsuleManager?
         get() = overlayManager
@@ -125,6 +129,7 @@ class TriggerAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        restoreSstAsync("onUnbind")
         teardownOverlay()
         clearInstance()
         AppLog.i(TAG, "无障碍服务已解绑")
@@ -132,6 +137,7 @@ class TriggerAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        restoreSstAsync("onDestroy")
         teardownOverlay()
         clearInstance()
         AppLog.i(TAG, "无障碍服务已销毁")
@@ -181,6 +187,9 @@ class TriggerAccessibilityService : AccessibilityService() {
             AppLog.w(TAG, "无障碍服务未连接，忽略 endRun")
             return
         }
+        // A real task may have left SST enabled for its whole run. Restore it even if the mode was
+        // already reset, so an interrupted task cannot leave the user's system in SST mode.
+        restoreSstAsync("endRun")
         if (_state.value.mode == RunMode.IDLE) return
         applyIdleConfig()
     }
@@ -230,6 +239,11 @@ class TriggerAccessibilityService : AccessibilityService() {
                 }
             }
             if (snapshot == null || snapshot.nodes.isEmpty()) {
+                // WeChat 8.0.55+ can hide its whole tree until another accessibility client is
+                // active. Try a temporary Select to Speak session before the heavier fallbacks.
+                snapshot = captureViaWechatSst(snapshot, maxNodes)
+            }
+            if (snapshot == null || snapshot.nodes.isEmpty()) {
                 snapshot = captureViaUiautomatorFallback()
             }
             snapshot?.let {
@@ -242,6 +256,9 @@ class TriggerAccessibilityService : AccessibilityService() {
             return snapshot
         } finally {
             if (switchedToRunning) {
+                // A debug/overlay capture only borrowed SST for this one snapshot. Restore before
+                // leaving the temporary RUNNING window so the system is never left with SST on.
+                restoreSstForManualCapture()
                 // Always restore IDLE, even when the caller was cancelled mid-capture.
                 withContext(NonCancellable + Dispatchers.Main.immediate) { endRun() }
                 // Only mirror a debug/overlay capture. A real RUNNING task owns its own status and
@@ -254,6 +271,151 @@ class TriggerAccessibilityService : AccessibilityService() {
                     )
                 }
             }
+        }
+    }
+
+    /**
+     * WeChat compatibility: when the target is WeChat and the tree is empty, temporarily append
+     * the system Select to Speak service, wait for WeChat to expose its window again, and retry the
+     * same accessibility prune. SST stays enabled only for the lifetime of the caller's task; see
+     * [restoreSstForManualCapture] and [endRun].
+     */
+    private suspend fun captureViaWechatSst(
+        emptySnapshot: ScreenSnapshot?,
+        maxNodes: Int,
+    ): ScreenSnapshot? {
+        if (!isWechatTarget(emptySnapshot)) return null
+
+        if (SelectToSpeakController.isEnabled(this)) {
+            AppLog.i(TAG, "SST 已开启（用户手动），直接重试微信树")
+            return pruneQuietly(maxNodes)
+        }
+        if (!SelectToSpeakController.isInstalled(this)) {
+            AppLog.i(TAG, "微信空树：系统未安装随选朗读，继续原有兜底")
+            return null
+        }
+        if (!SelectToSpeakController.canControl(this) && !ShizukuHelper.isReady()) {
+            AppLog.w(TAG, "微信兼容需要 WRITE_SECURE_SETTINGS 或 Shizuku，继续原有兜底")
+            return null
+        }
+
+        val previous = withContext(NonCancellable) {
+            SelectToSpeakController.enable(this@TriggerAccessibilityService)
+        } ?: run {
+            AppLog.w(TAG, "SST 自动启用失败（已开启/无权限/写入失败），继续原有兜底")
+            return null
+        }
+        // Track the restore list before any suspension point. If this capture is cancelled during
+        // the waits below, the finally block can still return the system to its previous state.
+        if (sstRestoreList == null) {
+            sstRestoreList = previous
+            sstEnabledByUs = true
+        }
+        AppLog.i(TAG, "SST 已临时启用，切换一次系统窗口以刷新微信树")
+        var compatible = false
+        try {
+            // Opening and closing Quick Settings changes the focused system window without leaving
+            // WeChat. On Android 17 this is what makes WeChat rebuild its accessibility tree after
+            // Select to Speak becomes active; launching an app from the background is blocked.
+            performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+            delay(400)
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            delay(600)
+            delay(SST_FIRST_RETRY_MS)
+            var snapshot = pruneQuietly(maxNodes)
+            if (snapshot == null || snapshot.nodes.isEmpty() || snapshot.packageName != WECHAT_PACKAGE) {
+                AppLog.i(
+                    TAG,
+                    "SST 首次重试仍不可用（pkg=${snapshot?.packageName}），" +
+                        "${SST_SECOND_RETRY_MS}ms 后再试",
+                )
+                delay(SST_SECOND_RETRY_MS)
+                snapshot = pruneQuietly(maxNodes)
+            }
+            if (snapshot == null || snapshot.nodes.isEmpty() || snapshot.packageName != WECHAT_PACKAGE) {
+                AppLog.w(
+                    TAG,
+                    "SST 兼容抓取失败或抓到非微信窗口（pkg=${snapshot?.packageName}），恢复原无障碍列表",
+                )
+                return null
+            }
+            compatible = true
+            AppLog.i(
+                TAG,
+                "SST 兼容抓取成功 pkg=${snapshot.packageName} nodes=${snapshot.nodes.size}",
+            )
+            return snapshot
+        } finally {
+            if (!compatible) {
+                restoreTrackedSst("SST 兼容抓取失败/取消")
+            }
+        }
+    }
+
+    /**
+     * WeChat may expose its package even when the window root has no children. Prefer the pruned
+     * snapshot's package, then fall back to the active root/window roots (only for empty trees).
+     */
+    private fun isWechatTarget(snapshot: ScreenSnapshot?): Boolean {
+        if (snapshot?.packageName == WECHAT_PACKAGE) return true
+
+        val active = runCatching { rootInActiveWindow }.getOrNull()
+        try {
+            if (active?.packageName?.toString() == WECHAT_PACKAGE) return true
+        } finally {
+            if (active != null) runCatching { active.recycle() }
+        }
+
+        return runCatching {
+            windows.any { window ->
+                val root = runCatching { window.root }.getOrNull() ?: return@any false
+                try {
+                    root.packageName?.toString() == WECHAT_PACKAGE
+                } finally {
+                    runCatching { root.recycle() }
+                }
+            }
+        }.getOrDefault(false)
+    }
+
+    private suspend fun pruneQuietly(maxNodes: Int): ScreenSnapshot? =
+        withContext(Dispatchers.Default) {
+            runCatching {
+                UiTreePruner.prune(this@TriggerAccessibilityService, maxNodes)
+            }.onFailure { error ->
+                AppLog.w(TAG, "SST 重试读取无障碍树失败: ${error.message}")
+            }.getOrNull()
+        }
+
+    /** Manual/overlay capture: restore SST synchronously before returning the snapshot. */
+    private suspend fun restoreSstForManualCapture() {
+        restoreTrackedSst("手动抓取结束")
+    }
+
+    /** Restores the list recorded by [captureViaWechatSst] and clears the tracking fields. */
+    private suspend fun restoreTrackedSst(reason: String) {
+        val previous = sstRestoreList ?: return
+        if (!sstEnabledByUs) {
+            sstRestoreList = null
+            return
+        }
+        sstRestoreList = null
+        sstEnabledByUs = false
+        val restored = withContext(NonCancellable + Dispatchers.IO) {
+            SelectToSpeakController.restore(this@TriggerAccessibilityService, previous)
+        }
+        AppLog.i(TAG, "SST 恢复${if (restored) "成功" else "失败"}（$reason）")
+    }
+
+    /**
+     * Real task end / service teardown: best-effort restore on an independent IO coroutine so
+     * teardown cannot cancel it. A process kill can still interrupt this, which is why the list is
+     * only changed for the duration of a task.
+     */
+    private fun restoreSstAsync(reason: String) {
+        if (sstRestoreList == null) return
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            restoreTrackedSst(reason)
         }
     }
 
@@ -391,6 +553,9 @@ class TriggerAccessibilityService : AccessibilityService() {
         private const val TAG = "Accessibility"
         private const val NOTIFICATION_TIMEOUT_MS = 100L
         private const val IDLE_GRACE_MS = 800L
+        private const val WECHAT_PACKAGE = "com.tencent.mm"
+        private const val SST_FIRST_RETRY_MS = 1_500L
+        private const val SST_SECOND_RETRY_MS = 600L
 
         private const val FULL_FLAGS = AccessibilityServiceInfo.DEFAULT or
             AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or

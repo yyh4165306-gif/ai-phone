@@ -1,6 +1,7 @@
 package com.yyh.aiphone.ui
 
 import android.app.Application
+import android.graphics.BitmapFactory
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.yyh.aiphone.agent.ApiConfig
@@ -11,19 +12,26 @@ import com.yyh.aiphone.data.SettingsRepository
 import com.yyh.aiphone.debug.AppLog
 import com.yyh.aiphone.debug.CrashHandler
 import com.yyh.aiphone.debug.DiagnosticsExporter
+import com.yyh.aiphone.service.AccessibilityScreenCapture
 import com.yyh.aiphone.service.AccessibilityStatus
+import com.yyh.aiphone.service.ScreenshotResult
+import com.yyh.aiphone.service.ServiceState
+import com.yyh.aiphone.service.ShizukuHelper
 import com.yyh.aiphone.service.ShizukuManager
 import com.yyh.aiphone.service.ShizukuStatus
+import com.yyh.aiphone.service.TriggerAccessibilityService
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -46,6 +54,13 @@ sealed interface ExportUiState {
     data class Error(val message: String) : ExportUiState
 }
 
+sealed interface ScreenshotUiState {
+    data object Idle : ScreenshotUiState
+    data object Working : ScreenshotUiState
+    data class Ready(val file: File, val black: Boolean) : ScreenshotUiState
+    data class Failure(val message: String) : ScreenshotUiState
+}
+
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
@@ -54,6 +69,21 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     private val _settings = MutableStateFlow(AppSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    val shizukuEnhanced: StateFlow<Boolean> = repository.shizukuEnhanced
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    val serviceState: StateFlow<ServiceState> = TriggerAccessibilityService.state
+
+    private val _treeSnapshot = MutableStateFlow<String?>(null)
+    val treeSnapshot: StateFlow<String?> = _treeSnapshot.asStateFlow()
+
+    private val _screenshotShareState =
+        MutableStateFlow<ScreenshotUiState>(ScreenshotUiState.Idle)
+    val screenshotShareState: StateFlow<ScreenshotUiState> = _screenshotShareState.asStateFlow()
+
+    private val _repairMessage = MutableStateFlow<String?>(null)
+    val repairMessage: StateFlow<String?> = _repairMessage.asStateFlow()
 
     private val _settingsLoaded = MutableStateFlow(false)
     val settingsLoaded: StateFlow<Boolean> = _settingsLoaded.asStateFlow()
@@ -172,6 +202,104 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         persist { repository.setBixbyCaptureEnabled(enabled) }
     }
 
+    fun setShizukuEnhanced(enabled: Boolean) {
+        persist { repository.setShizukuEnhanced(enabled) }
+    }
+
+    fun captureTree() {
+        val service = TriggerAccessibilityService.current()
+        if (service == null || !service.isConnected) {
+            _treeSnapshot.value = "无障碍服务未连接：请先在系统设置中开启 AI Phone 无障碍服务。"
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val snapshot = service.captureSnapshot()
+                val text = snapshot?.formatForPrompt()
+                    ?: "未能读取当前界面：无障碍树为空，或系统限制了窗口读取。"
+                _treeSnapshot.value = text
+                AppLog.i("Snapshot", "抓取当前界面:\n${text.take(2000)}")
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                AppLog.w("Snapshot", "抓取当前界面失败: ${error.message}")
+                _treeSnapshot.value = "抓取失败：${error.message ?: error.javaClass.simpleName}"
+            }
+        }
+    }
+
+    fun consumeTreeSnapshot() {
+        _treeSnapshot.value = null
+    }
+
+    fun captureScreenshot() {
+        if (_screenshotShareState.value is ScreenshotUiState.Working) return
+        _screenshotShareState.value = ScreenshotUiState.Working
+        viewModelScope.launch {
+            try {
+                val useShizuku = _settings.value.shizukuEnhanced && ShizukuHelper.isReady()
+                val result = if (useShizuku) {
+                    val shizukuResult = captureScreenshotViaShizuku()
+                    if (shizukuResult is ScreenshotUiState.Failure) {
+                        AppLog.w(
+                            "Screenshot",
+                            "Shizuku 截屏失败，回退无障碍截屏: ${shizukuResult.message}",
+                        )
+                        captureScreenshotViaAccessibility()
+                    } else {
+                        shizukuResult
+                    }
+                } else {
+                    captureScreenshotViaAccessibility()
+                }
+                _screenshotShareState.value = result
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                AppLog.e("Screenshot", "截屏失败: ${error.message}", error)
+                _screenshotShareState.value =
+                    ScreenshotUiState.Failure(error.message ?: "截屏失败")
+            }
+        }
+    }
+
+    fun consumeScreenshotShare() {
+        if (_screenshotShareState.value is ScreenshotUiState.Ready ||
+            _screenshotShareState.value is ScreenshotUiState.Failure
+        ) {
+            _screenshotShareState.value = ScreenshotUiState.Idle
+        }
+    }
+
+    fun repairAccessibility() {
+        if (!_settings.value.shizukuEnhanced) {
+            _repairMessage.value = "请先开启 Shizuku 增强"
+            return
+        }
+        viewModelScope.launch {
+            val ok = ShizukuHelper.enableAccessibilityService(appContext)
+            _repairMessage.value = if (ok) {
+                "已通过 Shizuku 修复无障碍服务"
+            } else {
+                "修复失败：请确认 Shizuku 已运行、已授权且无障碍服务存在"
+            }
+            refreshSystemStatus()
+        }
+    }
+
+    fun consumeRepairMessage() {
+        _repairMessage.value = null
+    }
+
+    fun resetIdleCounter() {
+        val service = TriggerAccessibilityService.current()
+        if (service == null) {
+            _repairMessage.value = "无障碍服务未连接：请先在系统设置中开启 AI Phone 无障碍服务。"
+            return
+        }
+        service.resetIdleCounter()
+    }
+
     fun exportDiagnostics() {
         if (_exportState.value is ExportUiState.Working) return
         _exportState.value = ExportUiState.Working
@@ -180,8 +308,15 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 val currentSettings = repository.settings.first()
                 val shizuku = ShizukuManager.status.value
                 val accessibility = AccessibilityStatus.isEnabled(appContext)
+                val serviceState = TriggerAccessibilityService.state.value
                 val file = withContext(Dispatchers.IO) {
-                    DiagnosticsExporter.build(appContext, currentSettings, shizuku, accessibility)
+                    DiagnosticsExporter.build(
+                        appContext,
+                        currentSettings,
+                        shizuku,
+                        accessibility,
+                        serviceState,
+                    )
                 }
                 AppLog.i("Diagnostics", "诊断包已生成: ${file.name} (${file.length()} bytes)")
                 _exportState.value = ExportUiState.Ready(file)
@@ -214,6 +349,57 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun openAccessibilitySettings() {
         AccessibilityStatus.openSettings(appContext)
+    }
+
+    private suspend fun captureScreenshotViaShizuku(): ScreenshotUiState {
+        val jpeg = ShizukuHelper.screenshotJpeg(maxWidth = 720, quality = 70)
+            ?: return ScreenshotUiState.Failure(
+                "Shizuku 截屏失败：请确认 Shizuku 已运行并授权，或关闭“Shizuku 增强”改用无障碍截屏。",
+            )
+        val decoded = withContext(Dispatchers.IO) {
+            val bitmap = runCatching {
+                BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+            }.getOrNull() ?: return@withContext null
+            try {
+                Triple(bitmap.width, bitmap.height, AccessibilityScreenCapture.isBlackFrame(bitmap))
+            } finally {
+                runCatching { bitmap.recycle() }
+            }
+        } ?: return ScreenshotUiState.Failure("Shizuku 返回的截屏数据无法解析")
+
+        return saveScreenshot(
+            ScreenshotResult.Success(
+                jpeg = jpeg,
+                width = decoded.first,
+                height = decoded.second,
+                black = decoded.third,
+            ),
+        )
+    }
+
+    private suspend fun captureScreenshotViaAccessibility(): ScreenshotUiState {
+        val service = TriggerAccessibilityService.current()
+        if (service == null || !service.isConnected) {
+            return ScreenshotUiState.Failure(
+                "无障碍服务未连接：请先在系统设置中开启 AI Phone 无障碍服务。",
+            )
+        }
+        return when (val result = service.captureScreenshot(maxWidth = 720, quality = 70)) {
+            is ScreenshotResult.Success -> saveScreenshot(result)
+            is ScreenshotResult.Failure -> ScreenshotUiState.Failure(result.message)
+        }
+    }
+
+    private suspend fun saveScreenshot(result: ScreenshotResult.Success): ScreenshotUiState {
+        val file = withContext(Dispatchers.IO) {
+            AccessibilityScreenCapture.saveToCache(appContext, result)
+        } ?: return ScreenshotUiState.Failure("截屏已获取，但保存到缓存失败")
+
+        AppLog.i(
+            "Screenshot",
+            "截屏已保存: ${file.name} (${result.width}x${result.height}, black=${result.black})",
+        )
+        return ScreenshotUiState.Ready(file, result.black)
     }
 
     private fun persist(action: suspend () -> Unit) {

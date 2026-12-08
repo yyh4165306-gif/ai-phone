@@ -7,6 +7,7 @@ import android.os.Build
 import androidx.core.content.FileProvider
 import com.yyh.aiphone.BuildConfig
 import com.yyh.aiphone.data.AppSettings
+import com.yyh.aiphone.service.ServiceState
 import com.yyh.aiphone.service.ShizukuStatus
 import java.io.BufferedOutputStream
 import java.io.File
@@ -32,6 +33,7 @@ object DiagnosticsExporter {
         settings: AppSettings,
         shizukuStatus: ShizukuStatus,
         accessibilityStatus: Boolean,
+        serviceState: ServiceState,
     ): File {
         val appContext = context.applicationContext
         val diagnosticsDir = File(appContext.cacheDir, DIAGNOSTICS_DIR)
@@ -45,7 +47,11 @@ object DiagnosticsExporter {
 
         try {
             ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zip ->
-                writeText(zip, "device-info.txt", buildDeviceInfo(appContext, shizukuStatus, accessibilityStatus))
+                writeText(
+                    zip,
+                    "device-info.txt",
+                    buildDeviceInfo(appContext, settings, shizukuStatus, accessibilityStatus, serviceState),
+                )
                 writeText(zip, "settings.txt", buildSettingsText(settings))
                 writeText(zip, "app.log", AppLog.exportText().ifBlank { "(暂无应用日志)" })
                 CrashHandler.listCrashLogs(appContext).forEach { crashFile ->
@@ -79,10 +85,29 @@ object DiagnosticsExporter {
         return file
     }
 
+    fun shareScreenshot(context: Context, file: File): File {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "image/jpeg"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, "AI Phone 截屏")
+            clipData = ClipData.newRawUri("screenshot", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(sendIntent, "分享 AI Phone 截屏").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(chooser)
+        return file
+    }
+
     private fun buildDeviceInfo(
         context: Context,
+        settings: AppSettings,
         shizukuStatus: ShizukuStatus,
         accessibilityStatus: Boolean,
+        serviceState: ServiceState,
     ): String = buildString {
         appendLine("生成时间: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())}")
         appendLine("应用: ${context.packageName} ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
@@ -91,6 +116,11 @@ object DiagnosticsExporter {
         appendLine("指纹: ${Build.FINGERPRINT}")
         appendLine("Shizuku: ${shizukuStatus.label}")
         appendLine("无障碍服务: ${if (accessibilityStatus) "已开启" else "未开启"}")
+        appendLine("无障碍连接: ${if (serviceState.connected) "已连接" else "未连接"}")
+        appendLine("运行模式: ${serviceState.mode.name}")
+        appendLine("待机事件计数: ${serviceState.idleEventCount}")
+        appendLine("最近事件包名: ${serviceState.lastEventPackage ?: "(无)"}")
+        appendLine("Shizuku 增强: ${yesNo(settings.shizukuEnhanced)}")
     }
 
     private fun buildSettingsText(settings: AppSettings): String = buildString {
@@ -101,6 +131,7 @@ object DiagnosticsExporter {
         appendLine("卡死自动开启思考破局: ${yesNo(settings.autoThinkingOnStuck)}")
         appendLine("视觉截图兜底: ${yesNo(settings.visionFallback)}")
         appendLine("Bixby 语音抢词: ${yesNo(settings.bixbyCaptureEnabled)}")
+        appendLine("Shizuku 增强（按需截屏）: ${yesNo(settings.shizukuEnhanced)}")
         appendLine("上次手动测试指令: ${settings.lastManualPrompt.take(500)}")
     }
 

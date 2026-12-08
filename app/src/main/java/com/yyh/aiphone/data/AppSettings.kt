@@ -11,6 +11,7 @@ data class AppSettings(
     val autoThinkingOnStuck: Boolean = true,
     val visionFallback: Boolean = true,
     val bixbyCaptureEnabled: Boolean = true,
+    val shizukuEnhanced: Boolean = false,
     val lastManualPrompt: String = "",
 ) {
     companion object {

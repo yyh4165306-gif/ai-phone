@@ -17,3 +17,5 @@
 
 # Shizuku
 -keep class rikka.shizuku.** { *; }
+# Loaded by class name inside Shizuku's app_process, not through the manifest.
+-keep class com.yyh.aiphone.shizuku.** { *; }

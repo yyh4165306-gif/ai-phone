@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.Build
 import com.yyh.aiphone.debug.AppLog
 import com.yyh.aiphone.debug.CrashHandler
+import com.yyh.aiphone.service.ShizukuHelper
 import com.yyh.aiphone.service.ShizukuManager
 
 class AiPhoneApp : Application() {
@@ -14,6 +15,7 @@ class AiPhoneApp : Application() {
         CrashHandler.install(this)
         runCatching { ShizukuManager.init(this) }
             .onFailure { AppLog.w("App", "Shizuku 初始化失败: ${it.message}") }
+        ShizukuHelper.init(this)
 
         AppLog.i(
             "App",

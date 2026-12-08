@@ -54,7 +54,7 @@ jobs:
         run: |
           ./gradlew --no-daemon assembleRelease testDebugUnitTest \
             -PappVersionCode=${{ github.run_number }} \
-            -PappVersionName=0.1.${{ github.run_number }}
+            -PappVersionName=0.2.${{ github.run_number }}
 
       - name: Collect APK
         run: |

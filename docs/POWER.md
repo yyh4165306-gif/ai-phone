@@ -1,0 +1,110 @@
+# 待机与耗电设计（阶段二）
+
+目标设备：三星 Galaxy S23 Ultra（港版系统，Android 15/16，免 Root，Knox 0x0）。
+硬性目标：正常待机一天，AI Phone 自身耗电 **< 1%**。
+
+本文只描述阶段二已经落地的能力。执行引擎、悬浮胶囊、TTS、Bixby 文本抓取等后续阶段不会改变待机基线：所有重活都必须在显式触发后按需启动，结束即释放。
+
+## 1. 结论先行
+
+- 待机时唯一的常驻组件是一个无障碍服务连接，没有前台服务、常驻通知、AlarmManager、JobScheduler、轮询、WebSocket 或 WakeLock。
+- 待机时无障碍服务只订阅 Bixby 的两个包名，并只接收 `TYPE_WINDOW_STATE_CHANGED` 与 `TYPE_WINDOW_CONTENT_CHANGED`。用户刷微信、看视频、息屏时，系统不会把事件 IPC 到本 App。
+- 收到待机事件时只做两件事：计数、按包名变化写一条 DEBUG 日志。**绝不遍历无障碍树、绝不截屏、绝不联网**。
+- 截屏只在用户点击按钮（后续是模型判断需要视觉兜底）时发生；Shizuku 只在按钮触发时短暂 bind，用完立即 `destroy()` + `unbindUserService()`。
+- 无障碍树只在显式抓取（调试按钮或后续 Agent 步骤）时读取，且读取后立即恢复 IDLE。
+
+## 2. IDLE（待机态）配置
+
+`TriggerAccessibilityService.onServiceConnected()` 和 `endRun()` 都会应用以下配置：
+
+| 项目 | 值 |
+| --- | --- |
+| `packageNames` | `com.samsung.android.bixby.agent`, `com.samsung.android.bixby.service` |
+| `eventTypes` | `TYPE_WINDOW_STATE_CHANGED \| TYPE_WINDOW_CONTENT_CHANGED` |
+| `flags` | `flagDefault`（最小集合） |
+| `notificationTimeout` | `100` ms |
+| `canRetrieveWindowContent` | `true`（XML 静态声明，待机不主动读取） |
+| `canPerformGestures` | `true`（后续阶段使用） |
+| `canTakeScreenshot` | `true`（按需截屏，待机不调用） |
+
+为什么接近 0 唤醒：
+
+1. `packageNames` 是系统侧过滤。非白名单包的事件不会投递到本服务，所以日常 App 切换、滚动、视频播放都不会触发本进程。
+2. 待机事件处理函数里没有节点遍历、没有 `getRootInActiveWindow()`、没有 `performAction()`、没有截图，也没有日志文件写入狂热（仅包名变化时写一条）。
+3. 没有定时器、没有轮询、没有前台服务，因此屏幕熄灭后 CPU 不会被本 App 拉醒。
+4. `StateFlow` 计数更新只在有 UI 收集者（设置页前台）时产生重组；后台时无人收集，不产生额外工作。
+
+> Bixby 服务可能在后台自行活动。若 24 小时内没有使用 Bixby 但「待机事件」仍持续增长，可在后续版本把 `com.samsung.android.bixby.service` 从白名单移除，仅保留 `com.samsung.android.bixby.agent`。阶段二先按需求保留两个包。
+
+## 3. RUNNING（执行态）配置
+
+只有在任务开始（`beginRun()`）或用户点击「抓取当前界面」时临时切换：
+
+| 项目 | 值 |
+| --- | --- |
+| `packageNames` | `null`（读取所有窗口） |
+| `flags` | `FLAG_RETRIEVE_INTERACTIVE_WINDOWS \| FLAG_REPORT_VIEW_IDS \| FLAG_INCLUDE_NOT_IMPORTANT_VIEWS` + `flagDefault` |
+| `eventTypes` | 仍然是窗口状态/内容变化两类 |
+
+- `onAccessibilityEvent` 在 RUNNING 下只刷新 `lastEventAtMillis`，不读树。树由 Agent 每一步按需调用 `captureSnapshot()`。
+- 任务结束必须调用 `endRun()`，把 `packageNames` 和 flags 恢复为 IDLE。幂等，可重复调用。
+- 调试页「抓取当前界面」在 IDLE 下会临时 `beginRun()`，读取一次树后立刻 `endRun()`，不会把 App 留在 RUNNING。
+- 截屏使用 `AccessibilityService.takeScreenshot()`，与 `packageNames` 无关；不需要 Shizuku，也不会弹 MediaProjection 授权框。
+
+## 4. 截屏与 Shizuku 的耗电边界
+
+### 无障碍截屏（默认）
+
+- API 31+ 原生 `takeScreenshot(DEFAULT_DISPLAY, mainExecutor, callback)`，5 秒超时。
+- `ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT` 时 350ms 后重试一次。
+- 位图复制/缩放/JPEG 压缩/黑帧采样全部在 `Dispatchers.Default`，不阻塞主线程。
+- 仅用户点「截屏测试」（或后续安全兜底）时发生，不常驻、不轮询。
+
+### Shizuku 增强截屏（可选）
+
+- 开启开关只改变策略，不会建立连接。
+- 用户点击「截屏测试」且 Shizuku READY 时：主线程 `bindUserService` → 8 秒超时等待 → IO 线程 `screencap -p` → `destroy()` → `unbindUserService(..., true)`。
+- UserService 使用 `daemon(false)`，解绑即结束；没有注册常驻 UserService，也没有前台服务/通知。
+- Shizuku 自身的常驻通知、无线调试功耗由 Shizuku 控制，不属于本 App。若在意，可在不使用时关闭无线调试或停止 Shizuku；AI Phone 不会因此崩溃。
+
+## 5. 触发方式耗电对比（现状与后续安排）
+
+| 触发方式 | 待机耗电 | 延迟 | 阶段安排 |
+| --- | --- | --- | --- |
+| 默认助手 / 侧键（VoiceInteractionService） | 0，无常驻监听 | 低 | 后续阶段；系统级入口，最省电 |
+| Bixby 无障碍抢词 | 接近 0（仅 Bixby 事件） | 取决于 Bixby 浮层 | 阶段四；只监听 Bixby 包 |
+| 快捷设置磁贴（QS Tile） | 0，用户点击才启动 | 低 | 后续阶段 |
+| 系统分享目标 | 0，用户分享才启动 | 低 | 后续阶段 |
+| Tasker / 广播 | 0，manifest 静态 receiver，无轮询 | 低 | 后续阶段 |
+| 常驻唤醒词麦克风 | 高，禁止 | 低 | 不实现 |
+
+阶段二只落地「无障碍壳 + 按需截屏」。Bixby 文本稳定 600ms 抓取、自动退出浮层、语音入口都在阶段四，不会提前引入常驻监听。
+
+## 6. 三星系统设置建议
+
+1. **开启无障碍**：设置 → 无障碍 → 已安装的应用 → AI Phone → 开启。Android 13+ 侧载应用如果开关灰掉，先到「应用信息 → 允许受限设置」。
+2. **避免被系统休眠**：设置 → 电池 → 后台使用限制 →「永不休眠的应用」加入 AI Phone；关闭「将未使用的应用置于睡眠」对 AI Phone 的影响。
+3. **不要开启「未使用应用自动移除权限」**：否则无障碍授权可能被系统回收。
+4. **Shizuku**：需要增强截屏时保持 Shizuku 运行（无线调试或 adb 启动一次）。Shizuku 的通知是其自身行为；不需要增强截屏时可关闭开关，App 会回退到无障碍截屏。
+5. **电池优化**：无需给 AI Phone 加白名单外的高频后台权限；无障碍服务本身由系统托管。不要给 App 开「不受限制」以外的常驻后台权限。
+6. **AOD / 网络 / 信号**：这些是系统基线耗电，不计入本 App；对比测试时保持相同条件。
+
+## 7. < 1% / 天验收方法
+
+1. 充满电，正常使用手机，确认设置页无障碍状态为「已连接 · 待机」，待机事件计数归零。
+2. 息屏待机 24 小时，期间不使用 Bixby、不手动测试、不截屏。
+3. 设置 → 电池 → 电池用量 → 查看 AI Phone 占比，应 **< 1%**；不应出现 AI Phone 前台服务通知。
+4. 24 小时后打开 AI Phone：
+   - 无障碍状态仍应为「已连接 · 待机」；
+   - 「待机事件」应为 **0**（没有使用 Bixby 的情况下）；
+   - 「运行模式」不应停留在 RUNNING；
+   - 无新增截屏文件（`cache/diagnostics/screens` 为空或只有手动测试产生的文件）。
+5. 如待机事件持续增长：先确认是否误触 Bixby；若没有，记录 `lastEventPackage`，后续版本可据此收窄 `BIXBY_PACKAGES`。
+6. 可多次测量取平均。不同系统版本、信号强度、AOD 设置会造成基线差异；验收关注 AI Phone 自身占比，而不是整机总耗电。
+
+## 8. 明确不做的事
+
+- 不新增前台服务、常驻通知、AlarmManager、JobScheduler、轮询、WebSocket、常驻 WakeLock。
+- 不在待机态遍历无障碍树或截屏。
+- 不注册常驻 Shizuku UserService。
+- 不在阶段二实现 Bixby 文本抓取、执行闭环、悬浮胶囊、TTS、默认助手、QS 磁贴、分享入口或 Tasker receiver。

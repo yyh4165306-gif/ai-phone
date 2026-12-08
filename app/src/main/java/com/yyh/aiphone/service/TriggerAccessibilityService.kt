@@ -1,0 +1,241 @@
+package com.yyh.aiphone.service
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import android.view.accessibility.AccessibilityEvent
+import com.yyh.aiphone.agent.ScreenSnapshot
+import com.yyh.aiphone.agent.UiTreePruner
+import com.yyh.aiphone.debug.AppLog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
+
+enum class RunMode { IDLE, RUNNING }
+
+data class ServiceState(
+    val connected: Boolean = false,
+    val mode: RunMode = RunMode.IDLE,
+    val idleEventCount: Long = 0,
+    val lastEventPackage: String? = null,
+    val lastEventAtMillis: Long = 0,
+)
+
+/**
+ * Minimal accessibility shell.
+ *
+ * IDLE subscribes only to the Bixby packages with the smallest possible flag set, so normal phone
+ * usage never causes IPC into this process. Events are counted but never traversed. RUNNING widens
+ * the window/event filter and is used only while a task (or an explicit debug snapshot) is active.
+ *
+ * The accessibility tree is read exclusively through [captureSnapshot] on demand.
+ */
+class TriggerAccessibilityService : AccessibilityService() {
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+        lastLoggedPackage = null
+        applyIdleConfig()
+        _state.update { it.copy(connected = true) }
+        AppLog.i(
+            TAG,
+            "无障碍服务已连接，进入 IDLE（仅监听 ${BIXBY_PACKAGES.joinToString()}）",
+        )
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event == null) return
+        val packageName = event.packageName?.toString()
+
+        when (_state.value.mode) {
+            RunMode.IDLE -> {
+                _state.update {
+                    it.copy(
+                        idleEventCount = it.idleEventCount + 1,
+                        lastEventPackage = packageName ?: it.lastEventPackage,
+                        lastEventAtMillis = System.currentTimeMillis(),
+                    )
+                }
+                // Only log when the source package changes to avoid log spam / extra I/O.
+                if (packageName != null && packageName != lastLoggedPackage) {
+                    lastLoggedPackage = packageName
+                    AppLog.d(
+                        TAG,
+                        "IDLE 事件来自 $packageName (type=${AccessibilityEvent.eventTypeToString(event.eventType)})",
+                    )
+                }
+            }
+
+            RunMode.RUNNING -> {
+                // While running the agent reads the tree on demand; events only refresh a timestamp.
+                _state.update {
+                    it.copy(lastEventAtMillis = System.currentTimeMillis())
+                }
+            }
+        }
+    }
+
+    override fun onInterrupt() {
+        AppLog.w(TAG, "无障碍服务被中断")
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        clearInstance()
+        AppLog.i(TAG, "无障碍服务已解绑")
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        clearInstance()
+        AppLog.i(TAG, "无障碍服务已销毁")
+        super.onDestroy()
+    }
+
+    val isConnected: Boolean
+        get() = instance === this
+
+    /**
+     * Switches to RUNNING: all packages/windows become readable. Must be called on the main thread.
+     * Idempotent when already RUNNING.
+     */
+    fun beginRun(): Boolean {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            AppLog.w(TAG, "beginRun 必须在主线程调用")
+            return false
+        }
+        if (!isConnected) {
+            AppLog.w(TAG, "无障碍服务未连接，无法开始执行")
+            return false
+        }
+        val info = serviceInfo ?: run {
+            AppLog.w(TAG, "serviceInfo 为空，无法切换到 RUNNING")
+            return false
+        }
+
+        info.packageNames = null
+        info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        info.flags = AccessibilityServiceInfo.DEFAULT or
+            AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+            AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+            AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+        info.notificationTimeout = NOTIFICATION_TIMEOUT_MS
+        serviceInfo = info
+        _state.update { it.copy(mode = RunMode.RUNNING) }
+        AppLog.i(TAG, "进入 RUNNING：放开全局窗口读取")
+        return true
+    }
+
+    /** Restores the IDLE whitelist. Safe to call repeatedly and from any thread. */
+    fun endRun() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Handler(Looper.getMainLooper()).post { endRun() }
+            return
+        }
+        if (!isConnected) {
+            AppLog.w(TAG, "无障碍服务未连接，忽略 endRun")
+            return
+        }
+        if (_state.value.mode == RunMode.IDLE) return
+        applyIdleConfig()
+    }
+
+    fun resetIdleCounter() {
+        _state.update { it.copy(idleEventCount = 0) }
+        AppLog.i(TAG, "待机事件计数已重置")
+    }
+
+    /**
+     * On-demand tree read. If called while IDLE (debug button), temporarily widens access, reads the
+     * tree, then immediately restores IDLE. Never called from onAccessibilityEvent.
+     */
+    suspend fun captureSnapshot(maxNodes: Int = 60): ScreenSnapshot? {
+        val wasRunning = _state.value.mode == RunMode.RUNNING
+        var switchedToRunning = false
+        try {
+            if (!wasRunning) {
+                // NonCancellable makes the begin/flag hand-off atomic with respect to cancellation.
+                switchedToRunning = withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    beginRun()
+                }
+                if (!switchedToRunning) return null
+                // packageNames/flags are applied asynchronously by the system; give the service a
+                // short window to settle before reading the active window.
+                delay(120)
+            }
+            return withContext(Dispatchers.Default) {
+                try {
+                    UiTreePruner.prune(this@TriggerAccessibilityService, maxNodes)
+                } catch (error: Exception) {
+                    AppLog.w(TAG, "读取无障碍树失败: ${error.message}")
+                    null
+                }
+            }
+        } finally {
+            if (switchedToRunning) {
+                // Always restore IDLE, even when the caller was cancelled mid-capture.
+                withContext(NonCancellable + Dispatchers.Main.immediate) { endRun() }
+            }
+        }
+    }
+
+    /**
+     * Takes a display screenshot through the accessibility API. Does not require Shizuku and does
+     * not depend on the IDLE/RUNNING package filter.
+     */
+    suspend fun captureScreenshot(
+        maxWidth: Int = 720,
+        quality: Int = 70,
+    ): com.yyh.aiphone.service.ScreenshotResult =
+        AccessibilityScreenCapture.capture(this, maxWidth, quality)
+
+    private fun applyIdleConfig() {
+        val info = serviceInfo ?: run {
+            AppLog.w(TAG, "serviceInfo 为空，无法应用 IDLE 配置")
+            return
+        }
+        info.packageNames = BIXBY_PACKAGES.toTypedArray()
+        info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        info.flags = AccessibilityServiceInfo.DEFAULT
+        info.notificationTimeout = NOTIFICATION_TIMEOUT_MS
+        serviceInfo = info
+        _state.update { it.copy(mode = RunMode.IDLE) }
+        AppLog.i(TAG, "进入 IDLE：仅监听 ${BIXBY_PACKAGES.joinToString()} (flags=flagDefault)")
+    }
+
+    private fun clearInstance() {
+        if (instance !== this) return
+        instance = null
+        _state.update { it.copy(connected = false, mode = RunMode.IDLE) }
+    }
+
+    companion object {
+        private const val TAG = "Accessibility"
+        private const val NOTIFICATION_TIMEOUT_MS = 100L
+
+        val BIXBY_PACKAGES: Set<String> = setOf(
+            "com.samsung.android.bixby.agent",
+            "com.samsung.android.bixby.service",
+        )
+
+        private val _state = MutableStateFlow(ServiceState())
+        val state: StateFlow<ServiceState> = _state.asStateFlow()
+
+        @Volatile
+        private var instance: TriggerAccessibilityService? = null
+
+        @Volatile
+        private var lastLoggedPackage: String? = null
+
+        fun current(): TriggerAccessibilityService? = instance
+    }
+}

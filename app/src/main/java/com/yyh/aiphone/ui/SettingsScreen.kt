@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -49,17 +51,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yyh.aiphone.BuildConfig
 import com.yyh.aiphone.data.AppSettings
 import com.yyh.aiphone.debug.AppLog
+import com.yyh.aiphone.service.RunMode
 import com.yyh.aiphone.service.ShizukuStatus
 import kotlinx.coroutines.launch
 
@@ -77,6 +82,11 @@ fun SettingsScreen(
     val shizukuStatus by viewModel.shizukuStatus.collectAsStateWithLifecycle()
     val accessibilityEnabled by viewModel.accessibilityEnabled.collectAsStateWithLifecycle()
     val crashLogCount by viewModel.crashLogCount.collectAsStateWithLifecycle()
+    val serviceState by viewModel.serviceState.collectAsStateWithLifecycle()
+    val shizukuEnhanced by viewModel.shizukuEnhanced.collectAsStateWithLifecycle()
+    val treeSnapshot by viewModel.treeSnapshot.collectAsStateWithLifecycle()
+    val screenshotState by viewModel.screenshotShareState.collectAsStateWithLifecycle()
+    val repairMessage by viewModel.repairMessage.collectAsStateWithLifecycle()
 
     val scope = rememberCoroutineScope()
     val clipboard = remember(context) {
@@ -103,6 +113,12 @@ fun SettingsScreen(
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.refreshSystemStatus()
+    }
+
+    LaunchedEffect(repairMessage) {
+        val message = repairMessage ?: return@LaunchedEffect
+        viewModel.consumeRepairMessage()
+        snackbarHostState.showSnackbar(message)
     }
 
     val successColor = if (isSystemInDarkTheme()) Color(0xFF81C784) else Color(0xFF2E7D32)
@@ -249,13 +265,58 @@ fun SettingsScreen(
             }
 
             SectionCard(title = "权限与状态") {
+                val running = serviceState.mode == RunMode.RUNNING
+                val accessibilityStatus = when {
+                    running -> "运行中"
+                    serviceState.connected -> "已连接 · 待机"
+                    else -> "未开启"
+                }
+                val accessibilityDot = when {
+                    running -> warningColor
+                    serviceState.connected -> successColor
+                    else -> dangerColor
+                }
                 StatusRow(
-                    dotColor = if (accessibilityEnabled) successColor else dangerColor,
+                    dotColor = accessibilityDot,
                     title = "无障碍服务",
-                    status = if (accessibilityEnabled) "已开启" else "未开启",
+                    status = accessibilityStatus,
                     actionText = "去开启",
                     onAction = viewModel::openAccessibilitySettings,
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "待机事件 ${serviceState.idleEventCount} 次",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = viewModel::resetIdleCounter) {
+                        Text("重置")
+                    }
+                }
+                if (serviceState.lastEventPackage != null && serviceState.lastEventAtMillis > 0) {
+                    Text(
+                        text = "最近事件：${serviceState.lastEventPackage} · " +
+                            AppLog.formatTime(serviceState.lastEventAtMillis, "HH:mm:ss"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    text = "Android 13+ 侧载安装后，如无障碍开关灰掉，请到「应用信息 → 允许受限设置」后再开启。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (!serviceState.connected && accessibilityEnabled) {
+                    Text(
+                        text = "系统已启用无障碍服务，正在等待连接…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = warningColor,
+                    )
+                }
                 HorizontalDivider()
                 val shizukuActionLabel = when (shizukuStatus) {
                     ShizukuStatus.READY -> "刷新"
@@ -299,10 +360,25 @@ fun SettingsScreen(
                     },
                 )
                 Text(
-                    text = "Shizuku 用于阶段二的截屏、事件注入与无障碍保活。",
+                    text = "Shizuku 仅在你点击截屏或修复按钮时按需 bind，用完立即 destroy + unbind，不常驻。Shizuku 自身的常驻通知由 Shizuku 控制，与本 App 无关。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                HorizontalDivider()
+                SwitchRow(
+                    title = "Shizuku 增强（按需截屏）",
+                    description = "开启后「截屏测试」优先使用 Shizuku 的 screencap；仅按钮触发，不保持连接。",
+                    checked = shizukuEnhanced,
+                    onCheckedChange = viewModel::setShizukuEnhanced,
+                )
+                if (shizukuEnhanced && shizukuStatus == ShizukuStatus.READY) {
+                    OutlinedButton(
+                        onClick = viewModel::repairAccessibility,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("修复无障碍")
+                    }
+                }
                 HorizontalDivider()
                 SwitchRow(
                     title = "Bixby 语音抢词",
@@ -341,6 +417,29 @@ fun SettingsScreen(
             }
 
             SectionCard(title = "调试与诊断") {
+                Button(
+                    onClick = viewModel::captureTree,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("抓取当前界面")
+                }
+                Button(
+                    onClick = viewModel::captureScreenshot,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = screenshotState !is ScreenshotUiState.Working,
+                ) {
+                    if (screenshotState is ScreenshotUiState.Working) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("正在截屏…")
+                    } else {
+                        Text("截屏测试")
+                    }
+                }
                 Button(
                     onClick = onOpenLogs,
                     modifier = Modifier.fillMaxWidth(),
@@ -406,7 +505,7 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = "阶段一：设置与基础设施。无障碍服务、执行引擎、悬浮胶囊与 Bixby 抢词将在后续阶段接入。",
+                    text = "阶段二：省电无障碍壳、界面树剪枝、无障碍截屏与按需 Shizuku 已接入。执行引擎、悬浮胶囊与 Bixby 抢词将在后续阶段接入。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -417,6 +516,44 @@ fun SettingsScreen(
                 )
             }
         }
+    }
+
+    val snapshotText = treeSnapshot
+    if (snapshotText != null) {
+        AlertDialog(
+            onDismissRequest = viewModel::consumeTreeSnapshot,
+            title = { Text("当前界面") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        text = snapshotText,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        clipboard.setPrimaryClip(
+                            ClipData.newPlainText("AI Phone 界面文本", snapshotText),
+                        )
+                        scope.launch { snackbarHostState.showSnackbar("已复制界面文本") }
+                    },
+                ) {
+                    Text("复制")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::consumeTreeSnapshot) {
+                    Text("关闭")
+                }
+            },
+        )
     }
 }
 

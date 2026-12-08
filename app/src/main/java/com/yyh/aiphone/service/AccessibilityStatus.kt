@@ -10,8 +10,8 @@ import android.widget.Toast
 import com.yyh.aiphone.debug.AppLog
 
 /**
- * Reports whether an accessibility service from this app is enabled. The real service arrives in
- * phase two, so this intentionally stays false for now.
+ * Reports whether an accessibility service from this app is enabled in system settings.
+ * Connection state of [TriggerAccessibilityService] is tracked separately in its state flow.
  */
 object AccessibilityStatus {
 

@@ -17,6 +17,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.yyh.aiphone.debug.DiagnosticsExporter
 import com.yyh.aiphone.ui.DebugLogScreen
 import com.yyh.aiphone.ui.ExportUiState
+import com.yyh.aiphone.ui.ScreenshotUiState
 import com.yyh.aiphone.ui.SettingsScreen
 import com.yyh.aiphone.ui.SettingsViewModel
 import com.yyh.aiphone.ui.theme.AiPhoneTheme
@@ -56,6 +57,33 @@ class MainActivity : ComponentActivity() {
                                 val message = state.message
                                 viewModel.consumeExport()
                                 launch { snackbarHostState.showSnackbar("导出失败：$message") }
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+
+                LaunchedEffect(viewModel) {
+                    viewModel.screenshotShareState.collect { state ->
+                        when (state) {
+                            is ScreenshotUiState.Ready -> {
+                                val shared = runCatching {
+                                    DiagnosticsExporter.shareScreenshot(context, state.file)
+                                }.isSuccess
+                                viewModel.consumeScreenshotShare()
+                                snackbarHostState.showSnackbar(
+                                    when {
+                                        state.black ->
+                                            "截屏完成，但画面全黑（可能受安全保护）。已保存并尝试分享"
+                                        shared -> "截屏已保存，请选择分享方式"
+                                        else -> "截屏已保存，但无法打开分享面板"
+                                    },
+                                )
+                            }
+                            is ScreenshotUiState.Failure -> {
+                                val message = state.message
+                                viewModel.consumeScreenshotShare()
+                                snackbarHostState.showSnackbar("截屏失败：$message")
                             }
                             else -> Unit
                         }

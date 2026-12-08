@@ -32,6 +32,20 @@
             </intent-filter>
         </activity>
 
+        <!-- Minimal stand-by accessibility shell. IDLE only listens to Bixby packages. -->
+        <service
+            android:name=".service.TriggerAccessibilityService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
         <!-- Shizuku permission provider (required by Shizuku API 13). -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"

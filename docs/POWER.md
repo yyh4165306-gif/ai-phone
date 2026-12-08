@@ -47,9 +47,10 @@
 | --- | --- |
 | `packageNames` | `null`（读取所有窗口） |
 | `flags` | `FLAG_RETRIEVE_INTERACTIVE_WINDOWS \| FLAG_REPORT_VIEW_IDS \| FLAG_INCLUDE_NOT_IMPORTANT_VIEWS \| FLAG_REQUEST_ENHANCED_WEB_ACCESSIBILITY` |
-| `eventTypes` | `TYPE_ALL_MASK`（对齐 AutoJs6；仅执行/抓取时） |
+| `eventTypes` | `TYPE_WINDOW_STATE_CHANGED \| TYPE_WINDOW_CONTENT_CHANGED \| TYPE_WINDOWS_CHANGED`（仅执行/抓取时） |
+| `notificationTimeout` | `100` ms |
 
-> 无障碍 XML 不再声明 `isAccessibilityTool=true`（AutoJs6 同样不声明）。三星 One UI 在部分版本会把“声明为无障碍工具”的侧载服务按更严格的内容策略处理；不声明后由系统当作普通已启用的无障碍服务，配合 `packageNames=null` + 完整 flags 读取第三方 App 内容。Android 13+ 侧载如果开关变灰，仍需在应用信息里“允许受限设置”。
+> 0.3.11 曾尝试去掉 `isAccessibilityTool` 并把抓取时的 `eventTypes` 放宽到 `typeAllMask`，但实测并未解决微信空树，0.3.13 已撤销：XML 恢复 `isAccessibilityTool="true"`，抓取时只订阅窗口状态 / 内容 / 窗口变化三类事件，`notificationTimeout` 恢复为 100ms。`packageNames=null` 与完整 flags 保留。
 
 - `onAccessibilityEvent` 在 RUNNING 下只刷新 `lastEventAtMillis`，不读树。树由 Agent 每一步按需调用 `captureSnapshot()`。
 - 任务结束必须调用 `endRun()`，把 `packageNames` 和 flags 恢复为 IDLE。幂等，可重复调用。
@@ -70,7 +71,8 @@
 - 仅当用户在悬浮球点「抓取当前界面」、无障碍树与 uiautomator 兜底（Shizuku 就绪时）都为空、且设置里「视觉截图兜底」开启时触发。
 - 复用同一个 `AccessibilityService.takeScreenshot()`，截取 720p JPEG（quality 80）并先做黑帧检测；全黑（`FLAG_SECURE` / 高级保护）直接失败，不发送网络请求。
 - 图片只在内存中 Base64 编码，POST 到用户配置的 Base URL，由视觉模型返回元素列表；不落盘、不写日志、不记录 base64。
-- 每次抓取最多一次请求（`max_tokens=1024`、`temperature=0`、非流式），不会在待机或后台轮询；调用期间 `OverlayStatusBus` 保持 `RUNNING`，避免悬浮层 120 秒自动收起。
+- 每次抓取最多一次视觉请求（默认 `max_tokens=2048`、`temperature=0`、非流式），不会在待机或后台轮询；调用期间 `OverlayStatusBus` 保持 `RUNNING`，避免悬浮层 120 秒自动收起。
+- 视觉请求默认发送 `{"thinking":{"type":"disabled"}}`，并附加 system message 要求只输出最终元素列表。否则 `deepseek-flash` 会把 `max_tokens` 全部用于 `reasoning_content`，`content` 为空。服务端若对 `thinking` 返回 HTTP 400，会自动去掉该字段重试一次；`content` 仍为空但 `reasoning_content` 含至少 3 行 `[n] ... (Type, x,y)` 时，会提取这些行作为结果。
 - 不依赖 Shizuku；只有 uiautomator 兜底/修复无障碍才需要它。
 
 ### Shizuku 增强截屏（可选）
@@ -158,15 +160,14 @@
 - 兜底不保证一定成功：Android 17 仍可能受高级保护、Secure Folder / 应用分身限制。抓取失败面板会提示依次关闭高级保护、开启 Shizuku 增强、确认微信不在隔离空间。
 - 不改变现有 AutoJs6 兼容无障碍配置和按需悬浮球行为。
 
-## 10. 微信 8.0.55+ 界面树问题与随选朗读
+## 10. 微信 8.0.55+ 界面树问题与兜底顺序
 
 - 微信 8.0.55+ 在部分三星机型上会隐藏或打乱无障碍 UI 树，表现为悬浮球抓取为空、节点错乱或坐标异常。
-- **方案 A（推荐）**：在系统设置开启「随选朗读 / 屏幕朗读（Select to Speak）」，再回到微信重新抓取；部分机型可恢复暴露节点。不需要 Root / Shizuku，随时可关闭，完全可逆。它本身是系统无障碍服务，开启期间可能略增耗电。如果系统里只有 TalkBack，也可以先开启 TalkBack 测试。
-- **方案 B**：视觉截图兜底（0.3.10 已内置）。树为空时用无障碍截屏 + 视觉模型识别元素，不需要 Shizuku；截图只上传到当前 Base URL，不落盘。
-- **方案 C**：Shizuku `uiautomator dump`（可选）。Shizuku 就绪且树为空时按需执行一次，用完立即解绑。
+- **优先：视觉截图兜底**（0.3.10 已内置，0.3.13 修复）。树为空时用无障碍截屏 + 视觉模型识别元素，不需要 Shizuku；截图只上传到当前 Base URL，不落盘。默认关闭思考，并支持服务端拒绝 `thinking` 时重试、以及从 `reasoning_content` 提取元素列表。
+- **检查系统限制**：关闭三星高级保护；确认微信不在 Secure Folder / 应用分身中。
+- **Shizuku `uiautomator dump`（可选）**：Shizuku 就绪且树为空时按需执行一次，用完立即解绑。
 - **不建议**：改包名 / 伪造无障碍白名单。会破坏应用签名与后续更新，并可能影响 Shizuku 授权，风险高，本 App 不提供此类方案。
-- AI Phone 只做检测、引导和诊断记录：设置页「权限与状态」显示随选朗读是否已开启，并提供跳转系统无障碍设置的按钮；空树提示会区分“未开启，建议先开启”和“已开启仍为空，请检查 Secure Folder / 应用分身 / 截图是否全黑”。诊断包 `device-info.txt` 记录「随选朗读/屏幕朗读」状态和最多 10 个已启用无障碍服务（`pkg/class`）。
-- 不自动开启或修改系统无障碍设置；不改变无障碍抓取、悬浮球和视觉兜底的既有逻辑，也不因未开启随选朗读而阻止抓取。
+- 0.3.13 撤掉了「随选朗读 / 屏幕朗读」入口：开启它会改变系统辅助功能状态、影响日常使用，因此不再检测、引导或推荐；设置页不再显示该状态，诊断包也不再记录相关服务列表。视觉兜底、uiautomator 兜底、悬浮球和待机逻辑均不受影响。
 
 ## 11. 明确不做的事
 

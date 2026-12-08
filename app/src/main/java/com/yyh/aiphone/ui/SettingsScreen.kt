@@ -82,7 +82,6 @@ fun SettingsScreen(
     val shizukuStatus by viewModel.shizukuStatus.collectAsStateWithLifecycle()
     val accessibilityEnabled by viewModel.accessibilityEnabled.collectAsStateWithLifecycle()
     val advancedProtection by viewModel.advancedProtection.collectAsStateWithLifecycle()
-    val selectToSpeakStatus by viewModel.selectToSpeakStatus.collectAsStateWithLifecycle()
     val crashLogCount by viewModel.crashLogCount.collectAsStateWithLifecycle()
     val serviceState by viewModel.serviceState.collectAsStateWithLifecycle()
     val shizukuEnhanced by viewModel.shizukuEnhanced.collectAsStateWithLifecycle()
@@ -377,26 +376,6 @@ fun SettingsScreen(
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
-                )
-                HorizontalDivider()
-                StatusRow(
-                    dotColor = if (selectToSpeakStatus.enabled) successColor else warningColor,
-                    title = "随选朗读 / 屏幕朗读（微信 8.0.55+ 兼容）",
-                    status = if (selectToSpeakStatus.enabled) "已开启（系统服务）" else "未开启",
-                    actionText = if (selectToSpeakStatus.enabled) "查看设置" else "去开启",
-                    onAction = viewModel::openAccessibilitySettings,
-                )
-                Text(
-                    text = "微信新版可能隐藏/错乱 UI 树。开启系统「随选朗读」后再抓取，" +
-                        "部分机型可恢复节点；无需 Root/Shizuku。开启后是系统无障碍服务，可能略增耗电。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = "Samsung 路径通常为 设置 → 无障碍 → 已安装的应用 → 随选朗读（Select to Speak）；" +
-                        "如果只有 TalkBack，也可以先开 TalkBack 测试。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 HorizontalDivider()
                 SwitchRow(

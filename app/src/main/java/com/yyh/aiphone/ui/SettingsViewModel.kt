@@ -18,8 +18,6 @@ import com.yyh.aiphone.service.AccessibilityScreenCapture
 import com.yyh.aiphone.service.AccessibilityStatus
 import com.yyh.aiphone.service.AdvancedProtectionHelper
 import com.yyh.aiphone.service.ScreenshotResult
-import com.yyh.aiphone.service.SelectToSpeakHelper
-import com.yyh.aiphone.service.SelectToSpeakStatus
 import com.yyh.aiphone.service.ServiceState
 import com.yyh.aiphone.service.ShizukuHelper
 import com.yyh.aiphone.service.ShizukuManager
@@ -110,9 +108,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val _advancedProtection = MutableStateFlow<Boolean?>(null)
     val advancedProtection: StateFlow<Boolean?> = _advancedProtection.asStateFlow()
 
-    private val _selectToSpeakStatus = MutableStateFlow(SelectToSpeakHelper.detect(appContext))
-    val selectToSpeakStatus: StateFlow<SelectToSpeakStatus> = _selectToSpeakStatus.asStateFlow()
-
     private val _crashLogCount = MutableStateFlow(0)
     val crashLogCount: StateFlow<Int> = _crashLogCount.asStateFlow()
 
@@ -138,7 +133,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         ShizukuManager.refresh(appContext)
         _accessibilityEnabled.value = AccessibilityStatus.isEnabled(appContext)
         _advancedProtection.value = AdvancedProtectionHelper.isEnabled(appContext)
-        _selectToSpeakStatus.value = SelectToSpeakHelper.detect(appContext)
         viewModelScope.launch(Dispatchers.IO) {
             _crashLogCount.value = CrashHandler.listCrashLogs(appContext).size
         }
@@ -383,7 +377,13 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun openAccessibilitySettings() {
-        SelectToSpeakHelper.openAccessibilitySettings(appContext)
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { appContext.startActivity(intent) }
+            .onFailure {
+                AppLog.w("Settings", "打开无障碍设置失败: ${it.message}")
+                _repairMessage.value = "无法打开无障碍设置，请手动进入系统设置 → 无障碍"
+            }
     }
 
     /** Opens the system security page where Android 17's advanced protection toggle lives. */

@@ -27,7 +27,6 @@ import com.yyh.aiphone.debug.AppLog
 import com.yyh.aiphone.debug.DiagnosticsExporter
 import com.yyh.aiphone.service.AccessibilityScreenCapture
 import com.yyh.aiphone.service.ScreenshotResult
-import com.yyh.aiphone.service.SelectToSpeakHelper
 import com.yyh.aiphone.service.TriggerAccessibilityService
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -251,7 +250,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
                         return
                     }
                     is VisionFallback.Failure -> {
-                        val message = "${fallback.message}\n\n${emptyTreeHint()}"
+                        val message = "${fallback.message}\n\n$EMPTY_TREE_HINT"
                         AppLog.w(TAG, "视觉兜底失败: ${fallback.message}")
                         showToast(message)
                         OverlayStatusBus.update(
@@ -262,7 +261,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
                         return
                     }
                     VisionFallback.Disabled -> {
-                        val hint = emptyTreeHint()
+                        val hint = EMPTY_TREE_HINT
                         showToast(hint)
                         OverlayStatusBus.update(
                             mode = OverlayMode.ERROR,
@@ -295,7 +294,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
             throw error
         } catch (error: Exception) {
             AppLog.e(TAG, "抓取界面异常: ${error.message}", error)
-            val hint = emptyTreeHint()
+            val hint = EMPTY_TREE_HINT
             showToast(hint)
             OverlayStatusBus.update(
                 mode = OverlayMode.ERROR,
@@ -1005,22 +1004,6 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         Toast.makeText(service, message, Toast.LENGTH_LONG).show()
     }
 
-    /**
-     * Adds a Select to Speak hint to the generic empty-tree guidance. Detection is read-only and
-     * never blocks or changes the capture attempt.
-     */
-    private fun emptyTreeHint(): String {
-        val enabled = runCatching {
-            SelectToSpeakHelper.detect(service).enabled
-        }.getOrDefault(false)
-        val selectToSpeakHint = if (enabled) {
-            "随选朗读已开启仍为空，请确认微信不在 Secure Folder/应用分身，或截图是否全黑。"
-        } else {
-            "建议优先开启系统「随选朗读」后再抓取（微信 8.0.55+ 兼容），无需 Root/Shizuku。"
-        }
-        return "$EMPTY_TREE_HINT\n\n$selectToSpeakHint"
-    }
-
     /** Standard scroll view whose measured height never exceeds [maxHeightPx]. */
     private class MaxHeightScrollView(
         context: Context,
@@ -1049,8 +1032,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         const val HIDE_BEFORE_CAPTURE_MS = 150L
         const val EMPTY_TREE_HINT =
             "界面树为空。可尝试：1) 关闭三星高级保护；2) 用 Shizuku 增强（uiautomator 兜底）；" +
-                "3) 确认微信不在 Secure Folder/应用分身；" +
-                "4) 开启系统「随选朗读」后再抓取（微信 8.0.55+ 兼容）。"
+                "3) 确认微信不在 Secure Folder/应用分身。"
 
         const val BASE_FLAGS = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or

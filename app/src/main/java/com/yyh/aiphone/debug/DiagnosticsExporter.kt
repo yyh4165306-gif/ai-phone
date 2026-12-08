@@ -7,7 +7,6 @@ import android.os.Build
 import androidx.core.content.FileProvider
 import com.yyh.aiphone.BuildConfig
 import com.yyh.aiphone.data.AppSettings
-import com.yyh.aiphone.service.SelectToSpeakHelper
 import com.yyh.aiphone.service.ServiceState
 import com.yyh.aiphone.service.ShizukuStatus
 import java.io.BufferedOutputStream
@@ -124,16 +123,6 @@ object DiagnosticsExporter {
         appendLine("指纹: ${Build.FINGERPRINT}")
         appendLine("Shizuku: ${shizukuStatus.label}")
         appendLine("无障碍服务: ${if (accessibilityStatus) "已开启" else "未开启"}")
-        val selectToSpeak = SelectToSpeakHelper.detect(context)
-        appendLine("随选朗读/屏幕朗读: ${if (selectToSpeak.enabled) "已开启" else "未开启"}")
-        val enabledServices = selectToSpeak.services
-        val servicesPreview = enabledServices.take(10).joinToString(", ").ifBlank { "(无)" }
-        val servicesSuffix = if (enabledServices.size > 10) {
-            " …（共 ${enabledServices.size} 个）"
-        } else {
-            ""
-        }
-        appendLine("已启用无障碍服务: $servicesPreview$servicesSuffix")
         appendLine("无障碍连接: ${if (serviceState.connected) "已连接" else "未连接"}")
         appendLine("运行模式: ${serviceState.mode.name}")
         appendLine("待机事件计数: ${serviceState.idleEventCount}")

@@ -160,13 +160,14 @@ class TriggerAccessibilityService : AccessibilityService() {
         }
 
         info.packageNames = null
-        // AutoJs6 also uses typeAllMask while reading. IDLE narrows it back to window-state only.
-        info.eventTypes = AccessibilityEvent.TYPES_ALL_MASK
+        info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED
         info.flags = FULL_FLAGS
-        info.notificationTimeout = 0L
+        info.notificationTimeout = NOTIFICATION_TIMEOUT_MS
         serviceInfo = info
         _state.update { it.copy(mode = RunMode.RUNNING) }
-        AppLog.i(TAG, "进入 RUNNING：typeAllMask flags=${info.flags}")
+        AppLog.i(TAG, "进入 RUNNING：放开全部窗口 flags=${info.flags}")
         return true
     }
 

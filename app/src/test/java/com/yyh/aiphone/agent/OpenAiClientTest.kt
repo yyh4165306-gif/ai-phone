@@ -231,7 +231,7 @@ class OpenAiClientTest {
     }
 
     @Test
-    fun `describe screenshot sends jpeg data url and parses elements`() = runBlocking {
+    fun `describe screenshot sends jpeg with thinking disabled and parses elements`() = runBlocking {
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
@@ -255,7 +255,6 @@ class OpenAiClientTest {
             jpeg = jpeg,
             width = 720,
             height = 1600,
-            maxTokens = 512,
         )
 
         assertEquals("[1] 搜索 (Edit, 500,120)", result.getOrNull())
@@ -266,11 +265,22 @@ class OpenAiClientTest {
 
         val body = Json.parseToJsonElement(recorded.body.readUtf8()).jsonObject
         assertEquals("deepseek-flash", body["model"]!!.jsonPrimitive.content)
-        assertEquals(512, body["max_tokens"]!!.jsonPrimitive.content.toInt())
+        assertEquals(2048, body["max_tokens"]!!.jsonPrimitive.content.toInt())
         assertEquals("false", body["stream"]!!.jsonPrimitive.content)
-        assertFalse(body.containsKey("thinking"))
+        assertEquals(
+            "disabled",
+            body["thinking"]!!.jsonObject["type"]!!.jsonPrimitive.content,
+        )
 
-        val content = body["messages"]!!.jsonArray[0].jsonObject["content"]!!.jsonArray
+        val messages = body["messages"]!!.jsonArray
+        assertEquals("system", messages[0].jsonObject["role"]!!.jsonPrimitive.content)
+        assertEquals(
+            "只输出最终元素列表，不要输出思考过程或解释。",
+            messages[0].jsonObject["content"]!!.jsonArray[0]
+                .jsonObject["text"]!!.jsonPrimitive.content,
+        )
+        assertEquals("user", messages[1].jsonObject["role"]!!.jsonPrimitive.content)
+        val content = messages[1].jsonObject["content"]!!.jsonArray
         assertEquals("text", content[0].jsonObject["type"]!!.jsonPrimitive.content)
         assertTrue(
             content[0].jsonObject["text"]!!.jsonPrimitive.content.contains("720x1600"),
@@ -285,15 +295,100 @@ class OpenAiClientTest {
     }
 
     @Test
-    fun `describe screenshot maps http 400 to a vision hint`() = runBlocking {
+    fun `describe screenshot retries without thinking when server rejects the field`() = runBlocking {
         server.enqueue(
             MockResponse()
                 .setResponseCode(400)
-                .setBody(
-                    """{"error":{"message":"unsupported image input for $fakeKey """ +
-                        """data:image/jpeg;base64,AAAA"}}""",
-                ),
+                .setBody("""{"error":{"message":"unknown field: thinking"}}"""),
         )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody("""{"choices":[{"message":{"content":"[1] 微信 (Click, 500,900)"}}]}"""),
+        )
+        val logs = mutableListOf<String>()
+        val visionClient = OpenAiClient(
+            httpClient = OkHttpClient.Builder()
+                .connectTimeout(2, TimeUnit.SECONDS)
+                .readTimeout(5, TimeUnit.SECONDS)
+                .build(),
+            logger = logs::add,
+        )
+
+        val result = visionClient.describeScreenshot(
+            config = config(),
+            jpeg = ByteArray(16) { 1 },
+            width = 720,
+            height = 1600,
+        )
+
+        assertEquals("[1] 微信 (Click, 500,900)", result.getOrNull())
+
+        val firstBody = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertEquals(
+            "disabled",
+            firstBody["thinking"]!!.jsonObject["type"]!!.jsonPrimitive.content,
+        )
+        val secondBody = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertFalse(secondBody.containsKey("thinking"))
+
+        assertTrue(logs.any { it.contains("retried=false") })
+        assertTrue(logs.any { it.contains("retried=true") })
+        assertFalse(logs.any { it.contains(fakeKey) })
+        assertFalse(logs.any { it.contains("base64") })
+    }
+
+    @Test
+    fun `describe screenshot extracts element lines from reasoning when content is empty`() =
+        runBlocking {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody(
+                        """{"choices":[{"message":{"role":"assistant","content":"",""" +
+                            """"reasoning_content":"界面如下：\n[1] 搜索 (Edit, 500,120)\n""" +
+                            """[2] 瑞幸咖啡 (Click, 320,450)\n[3] 去结算 (Click, 850,920)\n""" +
+                            """以上是全部元素。"}}]}""",
+                    ),
+            )
+            val logs = mutableListOf<String>()
+            val visionClient = OpenAiClient(
+                httpClient = OkHttpClient.Builder()
+                    .connectTimeout(2, TimeUnit.SECONDS)
+                    .readTimeout(5, TimeUnit.SECONDS)
+                    .build(),
+                logger = logs::add,
+            )
+
+            val result = visionClient.describeScreenshot(
+                config = config(),
+                jpeg = ByteArray(16) { 1 },
+                width = 720,
+                height = 1600,
+            )
+
+            assertEquals(
+                "[1] 搜索 (Edit, 500,120)\n[2] 瑞幸咖啡 (Click, 320,450)\n" +
+                    "[3] 去结算 (Click, 850,920)",
+                result.getOrNull(),
+            )
+            assertTrue(logs.any { it.contains("从 reasoning 提取元素列表") })
+        }
+
+    @Test
+    fun `describe screenshot maps http 400 to a vision hint after retry`() = runBlocking {
+        repeat(2) {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(400)
+                    .setBody(
+                        """{"error":{"message":"unsupported image input for $fakeKey """ +
+                            """data:image/jpeg;base64,AAAA"}}""",
+                    ),
+            )
+        }
 
         val result = client.describeScreenshot(
             config = config(),
@@ -307,6 +402,15 @@ class OpenAiClientTest {
         assertTrue(message.contains("图片") || message.contains("视觉"))
         assertFalse(message.contains(fakeKey))
         assertFalse(message.contains("data:image"))
+        assertEquals(2, server.requestCount)
+        val firstBody = Json.parseToJsonElement(
+            server.takeRequest().body.readUtf8(),
+        ).jsonObject
+        val secondBody = Json.parseToJsonElement(
+            server.takeRequest().body.readUtf8(),
+        ).jsonObject
+        assertTrue(firstBody.containsKey("thinking"))
+        assertFalse(secondBody.containsKey("thinking"))
     }
 
     @Test
@@ -324,13 +428,14 @@ class OpenAiClientTest {
     }
 
     @Test
-    fun `describe screenshot does not use reasoning content as the result`() = runBlocking {
+    fun `describe screenshot fails when reasoning has no element lines`() = runBlocking {
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
                 .setHeader("Content-Type", "application/json")
                 .setBody(
-                    """{"choices":[{"message":{"role":"assistant","content":"","reasoning_content":"thinking hard"}}]}""",
+                    """{"choices":[{"message":{"role":"assistant","content":"",""" +
+                        """"reasoning_content":"thinking hard"}}]}""",
                 ),
         )
 

@@ -143,15 +143,22 @@ class OpenAiClient(
 
     /**
      * Sends a JPEG screenshot to an OpenAI-compatible vision model and returns its compact element
-     * list. The image is base64-encoded in memory and is never written to disk or logs. Requests
-     * intentionally omit vendor-specific fields such as `thinking` for maximum compatibility.
+     * list. The image is base64-encoded in memory and is never written to disk or logs.
+     *
+     * `deepseek-flash` spends its whole `max_tokens` budget on `reasoning_content` when thinking is
+     * enabled, leaving `content` empty. Vision requests therefore send
+     * `{"thinking":{"type":"disabled"}}` by default (retried once without the field if rejected)
+     * and use a dedicated system message that asks for the final element list only. If `content`
+     * is still empty but `reasoning_content` contains at least three element lines, those lines are
+     * extracted as a last resort.
      */
     suspend fun describeScreenshot(
         config: ApiConfig,
         jpeg: ByteArray,
         width: Int,
         height: Int,
-        maxTokens: Int = 1024,
+        maxTokens: Int = 2048,
+        disableThinking: Boolean = true,
     ): Result<String> = withContext(Dispatchers.IO) {
         validate(config)?.let { return@withContext Result.failure(OpenAiException(it)) }
         if (jpeg.isEmpty()) {
@@ -160,9 +167,15 @@ class OpenAiClient(
 
         val endpoint = normalizeEndpoint(config.baseUrl)
         val dataUrl = "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(jpeg)
-        val payload = VisionRequest(
+        var payload = VisionRequest(
             model = config.model.trim(),
             messages = listOf(
+                VisionMessage(
+                    role = "system",
+                    content = listOf(
+                        VisionContentPart(type = "text", text = VISION_SYSTEM_PROMPT),
+                    ),
+                ),
                 VisionMessage(
                     role = "user",
                     content = listOf(
@@ -180,24 +193,32 @@ class OpenAiClient(
             maxTokens = maxTokens,
             temperature = 0.0,
             stream = false,
+            thinking = if (disableThinking) ThinkingConfig(type = "disabled") else null,
         )
 
         val startedAt = System.nanoTime()
-        log("视觉请求开始 model=${config.model.trim()} jpeg=${jpeg.size}B")
+        log("视觉请求开始 jpeg=${jpeg.size}B")
         try {
-            val request = Request.Builder()
-                .url(endpoint)
-                .header("Authorization", "Bearer ${config.apiKey}")
-                .header("Content-Type", "application/json")
-                .post(json.encodeToString(payload).toRequestBody(JSON_MEDIA_TYPE))
-                .build()
-            val response = httpClient.newCall(request).execute()
-            val body = response.use { it.body?.string().orEmpty() }
+            var response = executeVision(config, endpoint, payload)
+            var body = response.use { it.body?.string().orEmpty() }
             val latencyMs = (System.nanoTime() - startedAt) / 1_000_000
             log(
-                "视觉请求完成 model=${config.model.trim()} http=${response.code} " +
-                    "response=${body.length}B ${latencyMs}ms",
+                "视觉请求完成 http=${response.code} response=${body.length}B " +
+                    "${latencyMs}ms retried=false",
             )
+
+            if (!response.isSuccessful && response.code == 400 && payload.thinking != null) {
+                log("视觉请求被拒绝 thinking 参数（HTTP 400），去掉该字段重试一次")
+                payload = payload.copy(thinking = null)
+                val retryStartedAt = System.nanoTime()
+                response = executeVision(config, endpoint, payload)
+                body = response.use { it.body?.string().orEmpty() }
+                val retryLatencyMs = (System.nanoTime() - retryStartedAt) / 1_000_000
+                log(
+                    "视觉请求重试完成 http=${response.code} response=${body.length}B " +
+                        "${retryLatencyMs}ms retried=true",
+                )
+            }
 
             if (!response.isSuccessful) {
                 return@withContext Result.failure(
@@ -209,15 +230,37 @@ class OpenAiClient(
 
             when (val parsed = parseVisionContent(body)) {
                 is VisionContent.Content -> Result.success(parsed.text)
-                VisionContent.ReasoningOnly -> Result.failure(
-                    OpenAiException("模型只返回了思考内容，请重试或关闭思考模式"),
-                )
+                is VisionContent.ReasoningOnly -> {
+                    val extracted = extractElementLines(parsed.reasoning)
+                    if (extracted.size >= MIN_REASONING_ELEMENT_LINES) {
+                        log("从 reasoning 提取元素列表（${extracted.size} 行）")
+                        Result.success(extracted.joinToString("\n"))
+                    } else {
+                        Result.failure(
+                            OpenAiException("模型只返回了思考内容，请重试或关闭思考模式"),
+                        )
+                    }
+                }
                 VisionContent.Empty -> Result.failure(OpenAiException("视觉模型返回为空"))
             }
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             Result.failure(OpenAiException(mapNetworkError(error, config.apiKey), error))
         }
+    }
+
+    private fun executeVision(
+        config: ApiConfig,
+        endpoint: String,
+        payload: VisionRequest,
+    ): Response {
+        val request = Request.Builder()
+            .url(endpoint)
+            .header("Authorization", "Bearer ${config.apiKey}")
+            .header("Content-Type", "application/json")
+            .post(json.encodeToString(payload).toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return httpClient.newCall(request).execute()
     }
 
     private fun execute(config: ApiConfig, endpoint: String, payload: ChatRequest): Response {
@@ -300,7 +343,8 @@ class OpenAiClient(
 
     /**
      * Vision replies must contain a real `content` list. A missing content with a non-empty
-     * `reasoning_content` is reported as a failure instead of feeding internal reasoning to the UI.
+     * `reasoning_content` is reported separately so the caller can try extracting element lines
+     * instead of feeding free-form reasoning to the UI.
      */
     private fun parseVisionContent(body: String): VisionContent {
         if (body.isBlank()) return VisionContent.Empty
@@ -317,8 +361,21 @@ class OpenAiClient(
             ?.contentOrNull
             ?.trim()
             .orEmpty()
-        return if (reasoning.isNotEmpty()) VisionContent.ReasoningOnly else VisionContent.Empty
+        return if (reasoning.isNotEmpty()) {
+            VisionContent.ReasoningOnly(reasoning)
+        } else {
+            VisionContent.Empty
+        }
     }
+
+    /** Keeps only reasoning lines matching the documented `[n] ... (Type, x,y)` format. */
+    private fun extractElementLines(reasoning: String): List<String> = reasoning
+        .lineSequence()
+        .map { line ->
+            line.trim().trim { it.isWhitespace() || it == '-' || it == '*' || it == '•' || it == '`' }
+        }
+        .filter { line -> ELEMENT_LINE_REGEX.matches(line) }
+        .toList()
 
     private fun visionPrompt(width: Int, height: Int): String = """
         你是 Android GUI Agent 的视觉感知模块。请阅读这张手机截图（${width}x${height}），只输出当前界面的元素列表，不要解释。
@@ -351,7 +408,11 @@ class OpenAiClient(
     companion object {
         const val PREVIEW_MAX_LENGTH = 120
         private const val ERROR_BODY_MAX_LENGTH = 300
+        private const val MIN_REASONING_ELEMENT_LINES = 3
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val ELEMENT_LINE_REGEX =
+            Regex("""^\[\d+]\s+.+?\(\s*[A-Za-z]+\s*,\s*\d+\s*,\s*\d+\s*\)$""")
+        private const val VISION_SYSTEM_PROMPT = "只输出最终元素列表，不要输出思考过程或解释。"
 
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -402,6 +463,7 @@ class OpenAiClient(
         @SerialName("max_tokens") val maxTokens: Int,
         val temperature: Double,
         val stream: Boolean,
+        val thinking: ThinkingConfig? = null,
     )
 
     @Serializable
@@ -422,7 +484,7 @@ class OpenAiClient(
 
     private sealed interface VisionContent {
         data class Content(val text: String) : VisionContent
-        data object ReasoningOnly : VisionContent
+        data class ReasoningOnly(val reasoning: String) : VisionContent
         data object Empty : VisionContent
     }
 }

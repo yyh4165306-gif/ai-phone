@@ -146,7 +146,20 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         if (destroyed || capturing) return
         capturing = true
         val previousMode = OverlayStatusBus.state.value.mode
+        val bubble = bubbleView
+        val previousBubbleVisibility = bubble?.visibility ?: View.VISIBLE
+        val previousBubbleAlpha = bubbleParams?.alpha ?: 1f
+        var reopenStatusPanel = true
         try {
+            // The target app must be the active, unobstructed window while we read its tree.
+            detachPanel()
+            bubble?.visibility = View.GONE
+            bubbleParams?.let { params ->
+                params.alpha = 0f
+                runCatching { windowManager.updateViewLayout(bubble, params) }
+            }
+            delay(HIDE_BEFORE_CAPTURE_MS)
+
             OverlayStatusBus.update(
                 mode = OverlayMode.RUNNING,
                 title = "正在抓取…",
@@ -167,8 +180,8 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
             val packageName = snapshot.packageName ?: "未知应用"
             val nodeCount = snapshot.nodes.size
             resultText = snapshot.formatForPrompt()
-            detachPanel()
             showResultPanel(resultText, "app: $packageName · $nodeCount 节点")
+            reopenStatusPanel = false
             OverlayStatusBus.update(
                 mode = if (previousMode == OverlayMode.RUNNING) {
                     OverlayMode.RUNNING
@@ -191,6 +204,14 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
                 detail = error.message ?: "未知错误",
             )
         } finally {
+            bubble?.visibility = previousBubbleVisibility
+            bubbleParams?.let { params ->
+                params.alpha = previousBubbleAlpha
+                runCatching { windowManager.updateViewLayout(bubble, params) }
+            }
+            if (reopenStatusPanel && !destroyed) {
+                attachPanel()
+            }
             capturing = false
         }
     }
@@ -802,6 +823,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         const val KEY_BUBBLE_Y = "bubble_y"
         const val MAX_PANEL_STEPS = 6
         const val HIDE_BEFORE_SCREENSHOT_MS = 120L
+        const val HIDE_BEFORE_CAPTURE_MS = 150L
 
         const val BASE_FLAGS = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or

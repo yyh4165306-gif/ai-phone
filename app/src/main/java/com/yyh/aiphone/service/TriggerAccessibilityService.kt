@@ -5,6 +5,7 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import com.yyh.aiphone.agent.ScreenSnapshot
 import com.yyh.aiphone.agent.UiTreePruner
@@ -50,6 +51,8 @@ class TriggerAccessibilityService : AccessibilityService() {
 
     private var serviceScope: CoroutineScope? = null
     private var overlayManager: FloatingCapsuleManager? = null
+    @Volatile
+    private var lastRunEndedAt: Long = 0L
 
     val overlay: FloatingCapsuleManager?
         get() = overlayManager
@@ -76,8 +79,14 @@ class TriggerAccessibilityService : AccessibilityService() {
         if (event == null) return
         val packageName = event.packageName?.toString()
 
+        // Our own overlay updates contents while the panel is open. They are not idle activity of
+        // another app, and counting them would make the battery metric misleading.
+        if (packageName != null && packageName == this.packageName) return
+
         when (_state.value.mode) {
             RunMode.IDLE -> {
+                // Ignore events queued from the brief RUNNING window used by a debug/overlay read.
+                if (SystemClock.uptimeMillis() - lastRunEndedAt < IDLE_GRACE_MS) return
                 _state.update {
                     it.copy(
                         idleEventCount = it.idleEventCount + 1,
@@ -153,7 +162,7 @@ class TriggerAccessibilityService : AccessibilityService() {
         info.notificationTimeout = NOTIFICATION_TIMEOUT_MS
         serviceInfo = info
         _state.update { it.copy(mode = RunMode.RUNNING) }
-        AppLog.i(TAG, "进入 RUNNING：放开全局窗口读取")
+        AppLog.i(TAG, "进入 RUNNING：放开全局窗口读取 flags=${info.flags}")
         return true
     }
 
@@ -191,9 +200,9 @@ class TriggerAccessibilityService : AccessibilityService() {
                     beginRun()
                 }
                 if (!switchedToRunning) return null
-                // packageNames/flags are applied asynchronously by the system; give the service a
-                // short window to settle before reading the active window.
-                delay(120)
+                // packageNames/flags are applied asynchronously by the system; give Samsung's
+                // accessibility client enough time to refresh the target window contents.
+                delay(300)
             }
             snapshot = withContext(Dispatchers.Default) {
                 try {
@@ -202,6 +211,25 @@ class TriggerAccessibilityService : AccessibilityService() {
                     AppLog.w(TAG, "读取无障碍树失败: ${error.message}")
                     null
                 }
+            }
+            if (snapshot == null || snapshot.nodes.isEmpty()) {
+                AppLog.w(
+                    TAG,
+                    "首次抓取为空 (pkg=${snapshot?.packageName}), 250ms 后重试",
+                )
+                delay(250)
+                snapshot = withContext(Dispatchers.Default) {
+                    runCatching {
+                        UiTreePruner.prune(this@TriggerAccessibilityService, maxNodes)
+                    }.getOrNull()
+                }
+            }
+            snapshot?.let {
+                AppLog.i(
+                    TAG,
+                    "抓取完成 pkg=${it.packageName} nodes=${it.nodes.size} " +
+                        "truncated=${it.truncated}",
+                )
             }
             return snapshot
         } finally {
@@ -278,6 +306,7 @@ class TriggerAccessibilityService : AccessibilityService() {
         info.notificationTimeout = NOTIFICATION_TIMEOUT_MS
         serviceInfo = info
         _state.update { it.copy(mode = RunMode.IDLE) }
+        lastRunEndedAt = SystemClock.uptimeMillis()
         AppLog.i(TAG, "进入 IDLE：仅监听 ${BIXBY_PACKAGES.joinToString()} (flags=flagDefault)")
     }
 
@@ -290,6 +319,7 @@ class TriggerAccessibilityService : AccessibilityService() {
     companion object {
         private const val TAG = "Accessibility"
         private const val NOTIFICATION_TIMEOUT_MS = 100L
+        private const val IDLE_GRACE_MS = 800L
 
         val BIXBY_PACKAGES: Set<String> = setOf(
             "com.samsung.android.bixby.agent",

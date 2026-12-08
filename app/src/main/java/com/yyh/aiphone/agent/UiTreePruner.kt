@@ -79,15 +79,26 @@ object UiTreePruner {
 
         var root: AccessibilityNodeInfo? = null
         var windows: List<AccessibilityWindowInfo> = emptyList()
+        val candidates = ArrayList<Pair<AccessibilityNodeInfo, String>>()
         val pendingNodes = ArrayDeque<AccessibilityNodeInfo>()
 
         try {
-            // Prefer a real app window over rootInActiveWindow: while our accessibility overlay
-            // panel is open, the active root can be AI Phone itself. service.windows is populated
-            // during RUNNING (FLAG_RETRIEVE_INTERACTIVE_WINDOWS) and includes TYPE_APPLICATION
-            // windows for the app the user is actually looking at.
             windows = runCatching { service.windows }.getOrDefault(emptyList())
             val ownPackage = service.packageName
+
+            // The active root is normally the target app once our overlay is hidden. It is
+            // preferred on ties because some Samsung builds return a shell from window.root.
+            runCatching { service.rootInActiveWindow }.getOrNull()?.let { active ->
+                val pkg = runCatching { active.packageName?.toString() }.getOrNull()
+                if (pkg != null && pkg != ownPackage) {
+                    candidates.add(active to "rootInActiveWindow($pkg)")
+                } else {
+                    recycleNode(active)
+                }
+            }
+
+            // Also probe every application window: an anchor/dialog window can be active while
+            // the real content lives in another window of the same package.
             val appWindows = windows
                 .filter { window ->
                     safe(-1) { window.type } == AccessibilityWindowInfo.TYPE_APPLICATION
@@ -104,33 +115,60 @@ object UiTreePruner {
                 val candidatePackage = runCatching {
                     candidate.packageName?.toString()
                 }.getOrNull()
-                if (candidatePackage == ownPackage) {
-                    // Never treat our own settings activity as the target app.
+                if (candidatePackage == null || candidatePackage == ownPackage) {
                     recycleNode(candidate)
                     continue
                 }
-                root = candidate
-                AppLog.d(
-                    "UiTree",
-                    "选中应用窗口 pkg=$candidatePackage " +
+                candidates.add(
+                    candidate to "window($candidatePackage " +
                         "active=${safe(false) { window.isActive }} " +
-                        "layer=${safe(0) { window.layer }}",
+                        "layer=${safe(0) { window.layer }})",
                 )
-                break
+            }
+
+            // Pick the candidate with the richest tree. Refresh first: on Android 17 a window
+            // root can be returned before its children are populated.
+            var bestScore = -1
+            var chosenSource = ""
+            candidates.forEach { (candidate, source) ->
+                runCatching { candidate.refresh() }
+                    .onFailure { AppLog.d("UiTree", "refresh 失败 $source: ${it.message}") }
+                val childCount = safe(0) { candidate.childCount }
+                val visible = safe(false) { candidate.isVisibleToUser }
+                val bounds = Rect().also { rect ->
+                    safe(Unit) { candidate.getBoundsInScreen(rect) }
+                }
+                val score = childCount * 16 +
+                    if (source.startsWith("rootInActiveWindow")) 8 else 0
+                AppLog.i(
+                    "UiTree",
+                    "候选 $source childCount=$childCount visible=$visible bounds=$bounds",
+                )
+                if (score > bestScore) {
+                    root = candidate
+                    chosenSource = source
+                    bestScore = score
+                }
             }
 
             if (root == null) {
-                // Fallback: no other application window is visible, keep the old behavior.
+                // No other app window: allow capturing AI Phone itself (settings/debug).
                 root = runCatching { service.rootInActiveWindow }.getOrNull()
                 val fallbackPackage = root?.let {
                     runCatching { it.packageName?.toString() }.getOrNull()
                 }
-                AppLog.d("UiTree", "回退 rootInActiveWindow pkg=$fallbackPackage")
+                chosenSource = "fallback(rootInActiveWindow)"
+                AppLog.w("UiTree", "回退 rootInActiveWindow pkg=$fallbackPackage")
             }
 
             val activeRoot = root ?: return null
             val packageName = runCatching { activeRoot.packageName?.toString() }.getOrNull()
             val windowClassName = runCatching { activeRoot.className?.toString() }.getOrNull()
+            AppLog.i(
+                "UiTree",
+                "选中 $chosenSource pkg=$packageName " +
+                    "rootChild=${safe(0) { activeRoot.childCount }}",
+            )
 
             val nodes = ArrayList<UiNode>(limit)
             var truncated = false
@@ -219,10 +257,15 @@ object UiTreePruner {
                         scheduled++
                     }
                 } finally {
-                    recycleNode(node)
+                    // The chosen root is recycled by the outer finally; don't double-recycle it.
+                    if (node !== activeRoot) recycleNode(node)
                 }
             }
 
+            AppLog.i(
+                "UiTree",
+                "遍历完成 visited=$visited kept=${nodes.size} truncated=$truncated",
+            )
             return ScreenSnapshot(
                 packageName = packageName,
                 windowClassName = windowClassName,
@@ -236,6 +279,9 @@ object UiTreePruner {
             // Recycle nodes that were queued but never visited (including the root after early exit).
             while (pendingNodes.isNotEmpty()) {
                 recycleNode(pendingNodes.removeLast())
+            }
+            candidates.forEach { (candidate, _) ->
+                if (candidate !== root) recycleNode(candidate)
             }
             root?.let(::recycleNode)
             windows.forEach(::recycleWindow)

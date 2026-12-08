@@ -19,22 +19,24 @@
 
 | 项目 | 值 |
 | --- | --- |
-| `packageNames` | `com.samsung.android.bixby.agent`, `com.samsung.android.bixby.service` |
-| `eventTypes` | `TYPE_WINDOW_STATE_CHANGED \| TYPE_WINDOW_CONTENT_CHANGED` |
-| `flags` | `flagDefault`（最小集合） |
+| `packageNames` | `null`（AutoJs6 兼容模式：允许读取所有包的内容） |
+| `eventTypes` | 仅 `TYPE_WINDOW_STATE_CHANGED`（不订阅内容变化） |
+| `flags` | `flagReportViewIds \| flagIncludeNotImportantViews \| flagRetrieveInteractiveWindows \| flagRequestEnhancedWebAccessibility` |
 | `notificationTimeout` | `100` ms |
 | `canRetrieveWindowContent` | `true`（XML 静态声明，待机不主动读取） |
+| `canRequestEnhancedWebAccessibility` | `true`（WebView / 小程序内容兜底） |
 | `canPerformGestures` | `true`（后续阶段使用） |
 | `canTakeScreenshot` | `true`（按需截屏，待机不调用） |
 
-为什么接近 0 唤醒：
+> 为什么不用 `packageNames` 白名单：Android 17 / One UI 实测中，把 `packageNames` 设为 Bixby 两个包时，`service.windows` 能选中微信窗口，但 `rootInActiveWindow`/窗口根的子节点为空。AutoJs6 的做法是不设 `packageNames`，配合完整读取 flags，才能稳定拿到第三方 App 的内容。我们保留 AutoJs 方式，但用“只订阅窗口状态事件”来省电。
 
-1. `packageNames` 是系统侧过滤。非白名单包的事件不会投递到本服务，所以日常 App 切换、滚动、视频播放都不会触发本进程。
-2. 待机事件处理函数里没有节点遍历、没有 `getRootInActiveWindow()`、没有 `performAction()`、没有截图，也没有日志文件写入狂热（仅包名变化时写一条）。
+为什么待机开销仍然很低：
+
+1. `eventTypes` 只有 `TYPE_WINDOW_STATE_CHANGED`，系统不会为滚动、视频、输入法、页面内容变化向本服务投递事件；只有前台 App 切换时才投递少量事件。
+2. 待机事件处理函数第一行就按包名过滤：只有 Bixby 包才计数/记录，其他 App 的窗口切换立即返回；没有节点遍历、没有截图、没有网络、没有日志文件写入。
 3. 没有定时器、没有轮询、没有前台服务，因此屏幕熄灭后 CPU 不会被本 App 拉醒。
 4. `StateFlow` 计数更新只在有 UI 收集者（设置页前台）时产生重组；后台时无人收集，不产生额外工作。
-
-> Bixby 服务可能在后台自行活动。若 24 小时内没有使用 Bixby 但「待机事件」仍持续增长，可在后续版本把 `com.samsung.android.bixby.service` 从白名单移除，仅保留 `com.samsung.android.bixby.agent`。阶段二先按需求保留两个包。
+5. 如果后续实测窗口切换事件仍带来可感知耗电，可把 IDLE 的 `eventTypes` 改成 `0`，并把 Bixby 抓词拆成独立的极简 watcher 服务；当前版本优先保证第三方 App 内容读取可靠。
 
 ## 3. RUNNING（执行态）配置
 
@@ -43,8 +45,8 @@
 | 项目 | 值 |
 | --- | --- |
 | `packageNames` | `null`（读取所有窗口） |
-| `flags` | `FLAG_RETRIEVE_INTERACTIVE_WINDOWS \| FLAG_REPORT_VIEW_IDS \| FLAG_INCLUDE_NOT_IMPORTANT_VIEWS` + `flagDefault` |
-| `eventTypes` | 仍然是窗口状态/内容变化两类 |
+| `flags` | `FLAG_RETRIEVE_INTERACTIVE_WINDOWS \| FLAG_REPORT_VIEW_IDS \| FLAG_INCLUDE_NOT_IMPORTANT_VIEWS \| FLAG_REQUEST_ENHANCED_WEB_ACCESSIBILITY` |
+| `eventTypes` | `TYPE_WINDOW_STATE_CHANGED \| TYPE_WINDOW_CONTENT_CHANGED \| TYPE_WINDOWS_CHANGED` |
 
 - `onAccessibilityEvent` 在 RUNNING 下只刷新 `lastEventAtMillis`，不读树。树由 Agent 每一步按需调用 `captureSnapshot()`。
 - 任务结束必须调用 `endRun()`，把 `packageNames` 和 flags 恢复为 IDLE。幂等，可重复调用。
@@ -72,7 +74,7 @@
 | 触发方式 | 待机耗电 | 延迟 | 阶段安排 |
 | --- | --- | --- | --- |
 | 默认助手 / 侧键（VoiceInteractionService） | 0，无常驻监听 | 低 | 后续阶段；系统级入口，最省电 |
-| Bixby 无障碍抢词 | 接近 0（仅 Bixby 事件） | 取决于 Bixby 浮层 | 阶段四；只监听 Bixby 包 |
+| Bixby 无障碍抢词 | 接近 0（仅 Bixby 窗口事件；系统仍会投递其他 App 的窗口切换，但代码立即返回） | 取决于 Bixby 浮层 | 阶段四；代码层按包名过滤 |
 | 快捷设置磁贴（QS Tile） | 0，用户点击才启动 | 低 | 后续阶段 |
 | 系统分享目标 | 0，用户分享才启动 | 低 | 后续阶段 |
 | Tasker / 广播 | 0，manifest 静态 receiver，无轮询 | 低 | 后续阶段 |

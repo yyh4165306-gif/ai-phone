@@ -41,11 +41,11 @@ data class ServiceState(
 /**
  * Minimal accessibility shell.
  *
- * IDLE subscribes only to the Bixby packages with the smallest possible flag set, so normal phone
- * usage never causes IPC into this process. Events are counted but never traversed. RUNNING widens
- * the window/event filter and is used only while a task (or an explicit debug snapshot) is active.
- *
- * The accessibility tree is read exclusively through [captureSnapshot] on demand.
+ * IDLE uses an AutoJs6-compatible service info: `packageNames = null` so third-party apps expose
+ * their content, but only [AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED] is subscribed. Non-Bixby
+ * packages are ignored in code without any tree work, so idle cost stays close to zero.
+ * RUNNING widens event types and flags; the tree itself is read exclusively through
+ * [captureSnapshot] on demand.
  */
 class TriggerAccessibilityService : AccessibilityService() {
 
@@ -71,7 +71,7 @@ class TriggerAccessibilityService : AccessibilityService() {
         startOverlay()
         AppLog.i(
             TAG,
-            "无障碍服务已连接，进入 IDLE（仅监听 ${BIXBY_PACKAGES.joinToString()}）",
+            "无障碍服务已连接：AutoJs6 兼容模式（全包内容可读，仅窗口状态事件）",
         )
     }
 
@@ -85,6 +85,10 @@ class TriggerAccessibilityService : AccessibilityService() {
 
         when (_state.value.mode) {
             RunMode.IDLE -> {
+                // IDLE now listens to all packages for reliable content access (AutoJs6-style),
+                // but only window-state events. Code-level filtering keeps the trigger/counter
+                // limited to Bixby; other app switches are ignored without any tree work.
+                if (packageName == null || packageName !in BIXBY_PACKAGES) return
                 // Ignore events queued from the brief RUNNING window used by a debug/overlay read.
                 if (SystemClock.uptimeMillis() - lastRunEndedAt < IDLE_GRACE_MS) return
                 _state.update {
@@ -154,15 +158,13 @@ class TriggerAccessibilityService : AccessibilityService() {
 
         info.packageNames = null
         info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
-            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
-        info.flags = AccessibilityServiceInfo.DEFAULT or
-            AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
-            AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
-            AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        info.flags = FULL_FLAGS
         info.notificationTimeout = NOTIFICATION_TIMEOUT_MS
         serviceInfo = info
         _state.update { it.copy(mode = RunMode.RUNNING) }
-        AppLog.i(TAG, "进入 RUNNING：放开全局窗口读取 flags=${info.flags}")
+        AppLog.i(TAG, "进入 RUNNING：放开全部窗口 flags=${info.flags}")
         return true
     }
 
@@ -299,15 +301,17 @@ class TriggerAccessibilityService : AccessibilityService() {
             AppLog.w(TAG, "serviceInfo 为空，无法应用 IDLE 配置")
             return
         }
-        info.packageNames = BIXBY_PACKAGES.toTypedArray()
-        info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
-            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
-        info.flags = AccessibilityServiceInfo.DEFAULT
+        info.packageNames = null
+        info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        info.flags = FULL_FLAGS
         info.notificationTimeout = NOTIFICATION_TIMEOUT_MS
         serviceInfo = info
         _state.update { it.copy(mode = RunMode.IDLE) }
         lastRunEndedAt = SystemClock.uptimeMillis()
-        AppLog.i(TAG, "进入 IDLE：仅监听 ${BIXBY_PACKAGES.joinToString()} (flags=flagDefault)")
+        AppLog.i(
+            TAG,
+            "进入 IDLE：packageNames=null, eventTypes=windowStateChanged, flags=$FULL_FLAGS",
+        )
     }
 
     private fun clearInstance() {
@@ -320,6 +324,12 @@ class TriggerAccessibilityService : AccessibilityService() {
         private const val TAG = "Accessibility"
         private const val NOTIFICATION_TIMEOUT_MS = 100L
         private const val IDLE_GRACE_MS = 800L
+
+        private const val FULL_FLAGS = AccessibilityServiceInfo.DEFAULT or
+            AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+            AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS or
+            AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+            AccessibilityServiceInfo.FLAG_REQUEST_ENHANCED_WEB_ACCESSIBILITY
 
         val BIXBY_PACKAGES: Set<String> = setOf(
             "com.samsung.android.bixby.agent",

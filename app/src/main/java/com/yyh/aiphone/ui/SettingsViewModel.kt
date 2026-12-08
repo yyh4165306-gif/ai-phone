@@ -237,7 +237,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         _screenshotShareState.value = ScreenshotUiState.Working
         viewModelScope.launch {
             try {
-                val useShizuku = _settings.value.shizukuEnhanced && ShizukuHelper.isReady()
+                val useShizuku = shizukuEnhanced.value && ShizukuHelper.isReady()
                 val result = if (useShizuku) {
                     val shizukuResult = captureScreenshotViaShizuku()
                     if (shizukuResult is ScreenshotUiState.Failure) {
@@ -272,7 +272,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun repairAccessibility() {
-        if (!_settings.value.shizukuEnhanced) {
+        if (!shizukuEnhanced.value) {
             _repairMessage.value = "请先开启 Shizuku 增强"
             return
         }

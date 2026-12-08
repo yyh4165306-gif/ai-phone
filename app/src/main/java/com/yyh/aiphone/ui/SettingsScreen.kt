@@ -320,10 +320,21 @@ fun SettingsScreen(
                 }
                 HorizontalDivider()
                 SwitchRow(
-                    title = "悬浮球（推荐）",
-                    description = "在其他 App 上点 AI 抓取界面/查看执行流程；静态窗口，不增加后台唤醒。",
+                    title = "悬浮球（按需加载）",
+                    description = "平时不创建悬浮窗；下拉快捷设置点「AI 悬浮球」或下方按钮才加载，120 秒无操作自动收起。",
                     checked = overlayEnabled,
                     onCheckedChange = viewModel::setOverlayEnabled,
+                )
+                OutlinedButton(
+                    onClick = viewModel::activateOverlay,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("立即显示悬浮球")
+                }
+                Text(
+                    text = "添加磁贴：下拉快捷设置 → 编辑 → 添加「AI 悬浮球」。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 HorizontalDivider()
                 val shizukuActionLabel = when (shizukuStatus) {
@@ -426,7 +437,12 @@ fun SettingsScreen(
 
             SectionCard(title = "调试与诊断") {
                 Text(
-                    text = "要抓取微信/支付宝等目标 App，请先打开目标 App，点悬浮球 AI → 抓取当前界面。",
+                    text = "要抓取微信/支付宝等目标 App，请先加载悬浮球，再打开目标 App，点 AI → 抓取当前界面。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "也可以：打开目标 App → 下拉快捷设置点「AI 悬浮球」→ 点 AI 抓取。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

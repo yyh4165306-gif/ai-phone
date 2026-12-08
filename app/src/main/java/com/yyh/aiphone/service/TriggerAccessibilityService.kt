@@ -251,10 +251,27 @@ class TriggerAccessibilityService : AccessibilityService() {
         }
     }
 
-    /** Immediately shows or removes the floating ball when the settings switch changes. */
+    /** Immediately hides or removes the floating ball when the settings switch changes. */
     fun setOverlayEnabled(enabled: Boolean) {
         overlayManager?.setEnabled(enabled)
     }
+
+    /**
+     * Loads the floating ball on demand. Returns false when the service is disconnected, the
+     * manager is not ready, or the user disabled the overlay in settings.
+     */
+    fun activateOverlay(): Boolean {
+        if (!isConnected) return false
+        val manager = overlayManager ?: return false
+        return manager.activate()
+    }
+
+    fun hideOverlay() {
+        overlayManager?.hide()
+    }
+
+    val isOverlayVisible: Boolean
+        get() = overlayManager?.isVisible == true
 
     /**
      * Takes a display screenshot through the accessibility API. Does not require Shizuku and does
@@ -268,7 +285,9 @@ class TriggerAccessibilityService : AccessibilityService() {
 
     /**
      * Creates the overlay manager once per service connection and follows the persisted switch.
-     * The collector is cancelled in onUnbind/onDestroy so no window or coroutine survives.
+     * It only grants/removes permission; the overlay itself is loaded explicitly through
+     * [activateOverlay]. The collector is cancelled in onUnbind/onDestroy so no window or
+     * coroutine survives.
      */
     private fun startOverlay() {
         serviceScope?.cancel()

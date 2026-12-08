@@ -210,9 +210,22 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setOverlayEnabled(enabled: Boolean) {
-        // Apply immediately so the floating ball appears/disappears without waiting for DataStore.
+        // Apply immediately: off removes the overlay; on only grants permission and does not show.
         TriggerAccessibilityService.current()?.setOverlayEnabled(enabled)
         persist { repository.setOverlayEnabled(enabled) }
+    }
+
+    fun activateOverlay() {
+        val service = TriggerAccessibilityService.current()
+        if (service == null || !service.isConnected) {
+            _repairMessage.value = "请先开启无障碍服务"
+            return
+        }
+        _repairMessage.value = if (service.activateOverlay()) {
+            "悬浮球已加载，120 秒无操作自动收起"
+        } else {
+            "请先开启无障碍服务"
+        }
     }
 
     fun captureTree() {

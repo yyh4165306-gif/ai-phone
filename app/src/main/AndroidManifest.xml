@@ -46,6 +46,18 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
+        <!-- Quick Settings tile: loads/removes the on-demand floating ball. -->
+        <service
+            android:name=".service.OverlayTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_ai"
+            android:label="AI 悬浮球"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
         <!-- Shizuku permission provider (required by Shizuku API 13). -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"

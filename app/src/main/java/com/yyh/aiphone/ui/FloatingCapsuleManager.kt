@@ -30,6 +30,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -74,6 +75,8 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
     private var resultText: String = ""
 
     private var enabled = true
+    private var activated = false
+    private var autoHideJob: Job? = null
     private var destroyed = false
     private var capturing = false
     private var screenshotting = false
@@ -90,15 +93,25 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         }
     }
 
-    fun show() {
-        if (destroyed || !enabled) return
-        ensureBubble()
-        attachBubble()
-        setStatus(OverlayStatusBus.state.value)
+    val isVisible: Boolean
+        get() = bubbleAttached
+
+    /**
+     * Loads the overlay on demand. Never called automatically when the accessibility service
+     * connects; the Quick Settings tile or the settings button calls it explicitly.
+     */
+    fun activate(): Boolean {
+        if (destroyed || !enabled) return false
+        activated = true
+        show()
+        scheduleAutoHide()
+        return true
     }
 
     fun hide() {
         if (destroyed) return
+        activated = false
+        cancelAutoHide()
         detachResult()
         detachPanel()
         detachBubble()
@@ -107,6 +120,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
     fun destroy() {
         if (destroyed) return
         destroyed = true
+        cancelAutoHide()
         detachResult()
         detachPanel()
         detachBubble()
@@ -123,10 +137,14 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         scope.cancel()
     }
 
+    /**
+     * Only updates the permission. Turning it off removes the overlay immediately; turning it on
+     * deliberately does not show anything until [activate] is called.
+     */
     fun setEnabled(enabled: Boolean) {
         if (destroyed) return
         this.enabled = enabled
-        if (enabled) show() else hide()
+        if (!enabled) hide()
     }
 
     fun setStatus(state: OverlayState) {
@@ -139,11 +157,56 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         panelDetail?.text = state.detail
         val recent = state.steps.takeLast(MAX_PANEL_STEPS)
         panelFlow?.text = if (recent.isEmpty()) "暂无执行流程" else recent.joinToString("\n")
+
+        when (state.mode) {
+            OverlayMode.RUNNING, OverlayMode.WAITING_HUMAN -> cancelAutoHide()
+            OverlayMode.IDLE, OverlayMode.ERROR -> if (activated) scheduleAutoHide()
+        }
+    }
+
+    /** Resets the auto-hide countdown after any user interaction with the overlay. */
+    fun noteInteraction() {
+        if (destroyed || !activated) return
+        scheduleAutoHide()
+    }
+
+    /**
+     * Auto-hide is only scheduled while the overlay is loaded and no task is running. During
+     * RUNNING/WAITING_HUMAN the overlay must stay visible for the stage-three execution flow.
+     */
+    fun scheduleAutoHide(delayMs: Long = AUTO_HIDE_MS) {
+        if (!activated || destroyed) return
+        val mode = OverlayStatusBus.state.value.mode
+        if (mode == OverlayMode.RUNNING || mode == OverlayMode.WAITING_HUMAN) {
+            cancelAutoHide()
+            return
+        }
+        autoHideJob?.cancel()
+        autoHideJob = scope.launch {
+            delay(delayMs)
+            if (!activated || destroyed) return@launch
+            val current = OverlayStatusBus.state.value.mode
+            if (current != OverlayMode.RUNNING && current != OverlayMode.WAITING_HUMAN) {
+                hide()
+            }
+        }
+    }
+
+    private fun cancelAutoHide() {
+        autoHideJob?.cancel()
+        autoHideJob = null
+    }
+
+    private fun show() {
+        if (destroyed || !enabled) return
+        ensureBubble()
+        attachBubble()
+        setStatus(OverlayStatusBus.state.value)
     }
 
     /** Reads the target app tree and shows it in the result panel. */
     suspend fun captureTargetTree() {
-        if (destroyed || capturing) return
+        if (destroyed || !activated || capturing) return
         capturing = true
         val previousMode = OverlayStatusBus.state.value.mode
         val bubble = bubbleView
@@ -209,10 +272,11 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
                 params.alpha = previousBubbleAlpha
                 runCatching { windowManager.updateViewLayout(bubble, params) }
             }
-            if (reopenStatusPanel && !destroyed) {
+            if (reopenStatusPanel && !destroyed && activated) {
                 attachPanel()
             }
             capturing = false
+            noteInteraction()
         }
     }
 
@@ -323,6 +387,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
                     }
                 }
                 screenshotting = false
+                noteInteraction()
             }
         }
     }
@@ -350,7 +415,10 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
             elevation = dpF(8f)
             isClickable = true
             isFocusable = true
-            setOnClickListener { togglePanel() }
+            setOnClickListener {
+                noteInteraction()
+                togglePanel()
+            }
         }
         view.setOnTouchListener { touched, event -> handleBubbleTouch(touched, event) }
         val params = WindowManager.LayoutParams(
@@ -486,22 +554,36 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         )
 
         val grab = actionButton("抓取当前界面", primary = true) {
+            noteInteraction()
             scope.launch { captureTargetTree() }
         }
         root.addView(grab, fullWidthParams(bottom = dp(8)))
 
         val screenshot = actionButton("截屏并分享", primary = false) {
+            noteInteraction()
             captureScreenshotAndShare()
         }
         root.addView(screenshot, fullWidthParams(bottom = dp(8)))
 
-        val settings = actionButton("打开设置", primary = false) { openSettings() }
+        val settings = actionButton("打开设置", primary = false) {
+            noteInteraction()
+            openSettings()
+        }
         root.addView(settings, fullWidthParams(bottom = dp(8)))
 
-        val collapse = actionButton("收起", primary = false) { detachPanel() }
-        root.addView(collapse, fullWidthParams(bottom = dp(4)))
+        val collapse = actionButton("收起", primary = false) {
+            noteInteraction()
+            detachPanel()
+        }
+        root.addView(collapse, fullWidthParams(bottom = dp(8)))
 
-        val hint = label("先打开目标 App，再点 AI → 抓取当前界面", 10f, secondaryTextColor()).apply {
+        val closeOverlay = actionButton("关闭悬浮球", primary = false) {
+            noteInteraction()
+            hide()
+        }
+        root.addView(closeOverlay, fullWidthParams(bottom = dp(4)))
+
+        val hint = label("打开目标 App → 下拉快捷设置点 AI 悬浮球 → 点 AI 抓取", 10f, secondaryTextColor()).apply {
             gravity = Gravity.CENTER
         }
         root.addView(hint, fullWidthParams(top = dp(6)))
@@ -568,7 +650,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
     // Result panel
 
     private fun showResultPanel(text: String, meta: String) {
-        if (destroyed) return
+        if (destroyed || !activated) return
         detachResult()
         resultText = text
         val view = buildResultPanel(text, meta)
@@ -621,8 +703,14 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
         }
-        val copy = actionButton("复制全部", primary = true) { copyResult() }
-        val close = actionButton("关闭", primary = false) { detachResult() }
+        val copy = actionButton("复制全部", primary = true) {
+            noteInteraction()
+            copyResult()
+        }
+        val close = actionButton("关闭", primary = false) {
+            detachResult()
+            noteInteraction()
+        }
         buttons.addView(copy, LinearLayout.LayoutParams(
             0,
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -822,6 +910,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         const val KEY_BUBBLE_X = "bubble_x"
         const val KEY_BUBBLE_Y = "bubble_y"
         const val MAX_PANEL_STEPS = 6
+        const val AUTO_HIDE_MS = 120_000L
         const val HIDE_BEFORE_SCREENSHOT_MS = 120L
         const val HIDE_BEFORE_CAPTURE_MS = 150L
 

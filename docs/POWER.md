@@ -11,7 +11,7 @@
 - 悬浮球按需加载：只有用户点击快捷设置磁贴「AI 悬浮球」或设置页「立即显示悬浮球」时才创建窗口；加载后 120 秒无操作自动移除全部悬浮窗口。
 - 待机时无障碍服务不限制 `packageNames`（AutoJs6 兼容），但只订阅 `TYPE_WINDOW_STATE_CHANGED`；代码层只处理 Bixby 事件。用户刷微信、看视频、息屏时，不做树遍历或截屏。
 - 收到待机事件时只做两件事：计数、按包名变化写一条 DEBUG 日志。**绝不遍历无障碍树、绝不截屏、绝不联网**。
-- 截屏只在用户点击按钮（后续是模型判断需要视觉兜底）时发生；Shizuku 只在按钮触发时短暂 bind，用完立即 `destroy()` + `unbindUserService()`。
+- 截屏只在用户点击按钮（「截屏测试 / 截屏并分享」，或抓取时树为空触发视觉兜底）时发生；视觉兜底每次抓取最多一次网络请求。Shizuku 只在按钮触发时短暂 bind，用完立即 `destroy()` + `unbindUserService()`。
 - 无障碍树只在显式抓取（调试按钮或后续 Agent 步骤）时读取，且读取后立即恢复 IDLE。
 
 ## 2. IDLE（待机态）配置
@@ -61,7 +61,15 @@
 - API 31+ 原生 `takeScreenshot(DEFAULT_DISPLAY, mainExecutor, callback)`，5 秒超时。
 - `ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT` 时 350ms 后重试一次。
 - 位图复制/缩放/JPEG 压缩/黑帧采样全部在 `Dispatchers.Default`，不阻塞主线程。
-- 仅用户点「截屏测试」（或后续安全兜底）时发生，不常驻、不轮询。
+- 仅用户点「截屏测试 / 截屏并分享」，或悬浮球抓取时树为空触发视觉兜底时发生，不常驻、不轮询。
+
+### 视觉兜底（树为空时）
+
+- 仅当用户在悬浮球点「抓取当前界面」、无障碍树与 uiautomator 兜底（Shizuku 就绪时）都为空、且设置里「视觉截图兜底」开启时触发。
+- 复用同一个 `AccessibilityService.takeScreenshot()`，截取 720p JPEG（quality 80）并先做黑帧检测；全黑（`FLAG_SECURE` / 高级保护）直接失败，不发送网络请求。
+- 图片只在内存中 Base64 编码，POST 到用户配置的 Base URL，由视觉模型返回元素列表；不落盘、不写日志、不记录 base64。
+- 每次抓取最多一次请求（`max_tokens=1024`、`temperature=0`、非流式），不会在待机或后台轮询；调用期间 `OverlayStatusBus` 保持 `RUNNING`，避免悬浮层 120 秒自动收起。
+- 不依赖 Shizuku；只有 uiautomator 兜底/修复无障碍才需要它。
 
 ### Shizuku 增强截屏（可选）
 
@@ -88,7 +96,7 @@
 1. **开启无障碍**：设置 → 无障碍 → 已安装的应用 → AI Phone → 开启。Android 13+ 侧载应用如果开关灰掉，先到「应用信息 → 允许受限设置」。
 2. **避免被系统休眠**：设置 → 电池 → 后台使用限制 →「永不休眠的应用」加入 AI Phone；关闭「将未使用的应用置于睡眠」对 AI Phone 的影响。
 3. **不要开启「未使用应用自动移除权限」**：否则无障碍授权可能被系统回收。
-4. **Shizuku**：需要增强截屏时保持 Shizuku 运行（无线调试或 adb 启动一次）。Shizuku 的通知是其自身行为；不需要增强截屏时可关闭开关，App 会回退到无障碍截屏。
+4. **Shizuku（可选）**：核心流程不依赖 Shizuku，可不安装；系统无障碍截屏与视觉兜底都不需要它。只有 uiautomator 抓取兜底、修复无障碍或 Shizuku 增强截屏需要时，才保持 Shizuku 运行（无线调试或 adb 启动一次）。Shizuku 的通知是其自身行为；不需要时可关闭增强开关，App 会回退到无障碍截屏。
 5. **电池优化**：无需给 AI Phone 加白名单外的高频后台权限；无障碍服务本身由系统托管。不要给 App 开「不受限制」以外的常驻后台权限。
 6. **AOD / 网络 / 信号**：这些是系统基线耗电，不计入本 App；对比测试时保持相同条件。
 
@@ -142,7 +150,9 @@
 
 - 三星 Android 17 的「高级保护（Advanced Protection）」可能让第三方 App 的窗口对无障碍隐藏，实测微信会出现 `rootInActiveWindow` / 窗口根 `childCount=0`、`visible=false`、`bounds=Rect(0,0-0,0)`。设置页通过反射读取系统状态，显示「高级保护（Android 17+）：开启 / 关闭 / 不可用」；开启时给出红色警告与「去安全设置」入口。
 - 抓取仍优先走无障碍：连续两次为空且 Shizuku READY 时，才调用一次 `uiautomator dump /data/local/tmp/aiphone_ui.xml`（stderr 合并），输出包含 `dumped` 后 `cat` 读取，再删除临时文件；解析结果标记 `via uiautomator`。
-- 该兜底属于显式抓取动作：只在用户点击「抓取当前界面」时发生（后续 Agent 每步抓取同样适用），复用短生命周期 UserService，结束立即 `destroy()` + `unbindUserService()`。不常驻、不新增通知、不改变 IDLE 配置或待机计数。
+- 若无障碍树与 uiautomator 都为空，「视觉截图兜底」开启时（默认开启）再执行一次系统无障碍截屏 + 视觉模型识别，结果面板标记 `vision · 模型 · 宽x高`。该调用需要用户配置支持图片输入的 Base URL / Key / Model，图片会上传到该 Base URL；不依赖 Shizuku。
+- 视觉兜底截图若全黑（`FLAG_SECURE` / 高级保护限制），直接提示不可用，不上传、不重试；每次抓取失败后仍只显示错误，不会循环调用。
+- 该兜底属于显式抓取动作：只在用户点击「抓取当前界面」时发生（后续 Agent 每步抓取同样适用）。uiautomator 兜底复用短生命周期 UserService，结束立即 `destroy()` + `unbindUserService()`；视觉兜底只在本轮抓取内发起一次请求。两者都不常驻、不新增通知、不改变 IDLE 配置或待机计数。
 - 兜底不保证一定成功：Android 17 仍可能受高级保护、Secure Folder / 应用分身限制。抓取失败面板会提示依次关闭高级保护、开启 Shizuku 增强、确认微信不在隔离空间。
 - 不改变现有 AutoJs6 兼容无障碍配置和按需悬浮球行为。
 

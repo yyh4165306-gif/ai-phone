@@ -260,10 +260,17 @@ fun SettingsScreen(
                 HorizontalDivider()
                 SwitchRow(
                     title = "视觉截图兜底",
-                    description = "仅当无障碍树无效时，通过 Shizuku 截屏并发送视觉模型。",
+                    description = "无障碍树无效时，用系统无障碍截屏并发送给支持图片的模型；无需 Shizuku。仅在抓取时发生。",
                     checked = settings.visionFallback,
                     onCheckedChange = viewModel::setVisionFallback,
                 )
+                if (settings.baseUrl.isBlank() || settings.apiKey.isBlank() || settings.model.isBlank()) {
+                    Text(
+                        text = "视觉兜底需要模型支持图片输入（deepseek-flash 已实测支持）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
             SectionCard(title = "权限与状态") {
@@ -431,7 +438,9 @@ fun SettingsScreen(
                     },
                 )
                 Text(
-                    text = "Shizuku 仅在你点击截屏或修复按钮时按需 bind，用完立即 destroy + unbind，不常驻。Shizuku 自身的常驻通知由 Shizuku 控制，与本 App 无关。",
+                    text = "核心流程不依赖 Shizuku；uiautomator 兜底/修复无障碍才需要，可不安装。" +
+                        "Shizuku 仅在你点击截屏或修复按钮时按需 bind，用完立即 destroy + unbind，不常驻。" +
+                        "Shizuku 自身的常驻通知由 Shizuku 控制，与本 App 无关。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

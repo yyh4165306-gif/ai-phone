@@ -1,5 +1,6 @@
 package com.yyh.aiphone.agent
 
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -227,6 +228,123 @@ class OpenAiClientTest {
 
         val secondBody = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
         assertFalse(secondBody.containsKey("thinking"))
+    }
+
+    @Test
+    fun `describe screenshot sends jpeg data url and parses elements`() = runBlocking {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody(
+                    """{"choices":[{"message":{"content":"[1] 搜索 (Edit, 500,120)"}}]}""",
+                ),
+        )
+        val logs = mutableListOf<String>()
+        val visionClient = OpenAiClient(
+            httpClient = OkHttpClient.Builder()
+                .connectTimeout(2, TimeUnit.SECONDS)
+                .readTimeout(5, TimeUnit.SECONDS)
+                .build(),
+            logger = logs::add,
+        )
+        val jpeg = ByteArray(16) { 1 }
+
+        val result = visionClient.describeScreenshot(
+            config = config(),
+            jpeg = jpeg,
+            width = 720,
+            height = 1600,
+            maxTokens = 512,
+        )
+
+        assertEquals("[1] 搜索 (Edit, 500,120)", result.getOrNull())
+
+        val recorded = server.takeRequest()
+        assertEquals("/v1/chat/completions", recorded.path)
+        assertEquals("Bearer $fakeKey", recorded.getHeader("Authorization"))
+
+        val body = Json.parseToJsonElement(recorded.body.readUtf8()).jsonObject
+        assertEquals("deepseek-flash", body["model"]!!.jsonPrimitive.content)
+        assertEquals(512, body["max_tokens"]!!.jsonPrimitive.content.toInt())
+        assertEquals("false", body["stream"]!!.jsonPrimitive.content)
+        assertFalse(body.containsKey("thinking"))
+
+        val content = body["messages"]!!.jsonArray[0].jsonObject["content"]!!.jsonArray
+        assertEquals("text", content[0].jsonObject["type"]!!.jsonPrimitive.content)
+        assertTrue(
+            content[0].jsonObject["text"]!!.jsonPrimitive.content.contains("720x1600"),
+        )
+        assertEquals("image_url", content[1].jsonObject["type"]!!.jsonPrimitive.content)
+        val imageUrl = content[1].jsonObject["image_url"]!!
+            .jsonObject["url"]!!.jsonPrimitive.content
+        assertEquals("data:image/jpeg;base64," + Base64.getEncoder().encodeToString(jpeg), imageUrl)
+
+        assertFalse(logs.any { it.contains(fakeKey) })
+        assertFalse(logs.any { it.contains("base64") })
+    }
+
+    @Test
+    fun `describe screenshot maps http 400 to a vision hint`() = runBlocking {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(400)
+                .setBody(
+                    """{"error":{"message":"unsupported image input for $fakeKey """ +
+                        """data:image/jpeg;base64,AAAA"}}""",
+                ),
+        )
+
+        val result = client.describeScreenshot(
+            config = config(),
+            jpeg = ByteArray(16) { 1 },
+            width = 720,
+            height = 1600,
+        )
+
+        val message = result.exceptionOrNull()!!.message.orEmpty()
+        assertTrue(message.contains("HTTP 400"))
+        assertTrue(message.contains("图片") || message.contains("视觉"))
+        assertFalse(message.contains(fakeKey))
+        assertFalse(message.contains("data:image"))
+    }
+
+    @Test
+    fun `describe screenshot rejects empty jpeg without a request`() = runBlocking {
+        val result = client.describeScreenshot(
+            config = config(),
+            jpeg = ByteArray(0),
+            width = 720,
+            height = 1600,
+        )
+
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()!!.message.orEmpty().contains("截图数据为空"))
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `describe screenshot does not use reasoning content as the result`() = runBlocking {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody(
+                    """{"choices":[{"message":{"role":"assistant","content":"","reasoning_content":"thinking hard"}}]}""",
+                ),
+        )
+
+        val result = client.describeScreenshot(
+            config = config(),
+            jpeg = ByteArray(16) { 1 },
+            width = 720,
+            height = 1600,
+        )
+
+        assertTrue(result.isFailure)
+        val message = result.exceptionOrNull()!!.message.orEmpty()
+        assertTrue(message.contains("思考"))
+        assertFalse(message.contains("thinking hard"))
     }
 
     private fun config(

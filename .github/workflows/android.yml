@@ -54,7 +54,7 @@ jobs:
         run: |
           ./gradlew --no-daemon assembleRelease testDebugUnitTest \
             -PappVersionCode=${{ github.run_number }} \
-            -PappVersionName=0.2.${{ github.run_number }}
+            -PappVersionName=0.3.${{ github.run_number }}
 
       - name: Collect APK
         run: |
@@ -83,7 +83,7 @@ jobs:
           body: |
             AI Phone 自动构建
 
-            - 版本：0.2.${{ github.run_number }}（versionCode ${{ github.run_number }}）
+            - 版本：0.3.${{ github.run_number }}（versionCode ${{ github.run_number }}）
             - 提交：${{ github.sha }}
             - 构建：${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
             - 固定下载地址：${{ github.server_url }}/${{ github.repository }}/releases/download/ci-latest/ai-phone.apk

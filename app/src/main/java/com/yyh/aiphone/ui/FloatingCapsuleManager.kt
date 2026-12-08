@@ -20,6 +20,9 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.yyh.aiphone.MainActivity
+import com.yyh.aiphone.agent.ApiConfig
+import com.yyh.aiphone.agent.OpenAiClient
+import com.yyh.aiphone.data.SettingsRepository
 import com.yyh.aiphone.debug.AppLog
 import com.yyh.aiphone.debug.DiagnosticsExporter
 import com.yyh.aiphone.service.AccessibilityScreenCapture
@@ -34,6 +37,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -230,14 +234,42 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
             )
             val snapshot = service.captureSnapshot(80)
             if (snapshot == null || snapshot.nodes.isEmpty()) {
-                AppLog.w(TAG, "抓取失败: 空树")
-                showToast(EMPTY_TREE_HINT)
-                OverlayStatusBus.update(
-                    mode = OverlayMode.ERROR,
-                    title = "抓取失败",
-                    detail = EMPTY_TREE_HINT,
-                )
-                return
+                AppLog.w(TAG, "抓取失败: 空树，尝试视觉兜底")
+                when (val fallback = tryVisionFallback()) {
+                    is VisionFallback.Success -> {
+                        resultText = fallback.text
+                        showResultPanel(fallback.text, fallback.meta)
+                        OverlayStatusBus.update(
+                            mode = OverlayMode.IDLE,
+                            title = "视觉兜底完成",
+                            detail = "via vision",
+                        )
+                        OverlayStatusBus.appendStep("视觉兜底: ${fallback.meta}")
+                        reopenStatusPanel = false
+                        AppLog.i(TAG, "视觉兜底成功: ${fallback.meta}")
+                        return
+                    }
+                    is VisionFallback.Failure -> {
+                        val message = "${fallback.message}\n\n$EMPTY_TREE_HINT"
+                        AppLog.w(TAG, "视觉兜底失败: ${fallback.message}")
+                        showToast(message)
+                        OverlayStatusBus.update(
+                            mode = OverlayMode.ERROR,
+                            title = "抓取失败",
+                            detail = message,
+                        )
+                        return
+                    }
+                    VisionFallback.Disabled -> {
+                        showToast(EMPTY_TREE_HINT)
+                        OverlayStatusBus.update(
+                            mode = OverlayMode.ERROR,
+                            title = "抓取失败",
+                            detail = EMPTY_TREE_HINT,
+                        )
+                        return
+                    }
+                }
             }
 
             val packageName = snapshot.packageName ?: "未知应用"
@@ -278,6 +310,82 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
             }
             capturing = false
             noteInteraction()
+        }
+    }
+
+    /**
+     * Visual fallback for windows whose accessibility tree is hidden (for example WeChat under
+     * Android 17 advanced protection). Uses AccessibilityService.takeScreenshot, so Shizuku is not
+     * required. Called only after an explicit grab returned no nodes; reads settings once and makes
+     * at most one network request.
+     */
+    private suspend fun tryVisionFallback(): VisionFallback {
+        return try {
+            val settingsResult = runCatching {
+                SettingsRepository(service).settings.first()
+            }
+            settingsResult.exceptionOrNull()?.let { error ->
+                if (error is CancellationException) throw error
+            }
+            val settings = settingsResult.getOrNull()
+                ?: return VisionFallback.Failure("读取设置失败")
+            if (!settings.visionFallback) return VisionFallback.Disabled
+            if (settings.apiKey.isBlank() || settings.baseUrl.isBlank() || settings.model.isBlank()) {
+                return VisionFallback.Failure("未配置 API，无法视觉兜底")
+            }
+
+            val shot = when (val result = service.captureScreenshot(720, 80)) {
+                is ScreenshotResult.Success -> result
+                is ScreenshotResult.Failure -> {
+                    return VisionFallback.Failure("截屏失败：${result.message}")
+                }
+            }
+            if (shot.black) {
+                return VisionFallback.Failure(
+                    "截图全黑（可能受 FLAG_SECURE/高级保护保护），视觉兜底不可用",
+                )
+            }
+
+            showToast("无障碍树为空，正在用视觉识别…")
+            OverlayStatusBus.update(
+                mode = OverlayMode.RUNNING,
+                title = "视觉兜底",
+                detail = "正在识别截图…",
+            )
+            AppLog.i(
+                TAG,
+                "视觉兜底开始 model=${settings.model} " +
+                    "${shot.width}x${shot.height} jpeg=${shot.jpeg.size}B",
+            )
+
+            val result = OpenAiClient(logger = { AppLog.d("Vision", it) }).describeScreenshot(
+                config = ApiConfig(
+                    baseUrl = settings.baseUrl,
+                    apiKey = settings.apiKey,
+                    model = settings.model,
+                ),
+                jpeg = shot.jpeg,
+                width = shot.width,
+                height = shot.height,
+            )
+            val text = result.getOrNull()?.trim().orEmpty()
+            val error = result.exceptionOrNull()
+            when {
+                error != null -> VisionFallback.Failure(
+                    "视觉识别失败：${error.message ?: "未知错误"}",
+                )
+                text.isEmpty() || text.equals("EMPTY", ignoreCase = true) ->
+                    VisionFallback.Failure("视觉模型未识别到界面元素")
+                else -> VisionFallback.Success(
+                    text = text,
+                    meta = "vision · ${settings.model} · ${shot.width}x${shot.height}",
+                )
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            AppLog.w(TAG, "视觉兜底异常: ${error.message}")
+            VisionFallback.Failure("视觉兜底异常：${error.message ?: "未知错误"}")
         }
     }
 
@@ -903,6 +1011,12 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
             val bounded = MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST)
             super.onMeasure(widthMeasureSpec, bounded)
         }
+    }
+
+    private sealed interface VisionFallback {
+        data class Success(val text: String, val meta: String) : VisionFallback
+        data class Failure(val message: String) : VisionFallback
+        data object Disabled : VisionFallback
     }
 
     private companion object {

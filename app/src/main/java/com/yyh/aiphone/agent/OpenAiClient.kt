@@ -4,6 +4,7 @@ import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -140,6 +141,85 @@ class OpenAiClient(
         }
     }
 
+    /**
+     * Sends a JPEG screenshot to an OpenAI-compatible vision model and returns its compact element
+     * list. The image is base64-encoded in memory and is never written to disk or logs. Requests
+     * intentionally omit vendor-specific fields such as `thinking` for maximum compatibility.
+     */
+    suspend fun describeScreenshot(
+        config: ApiConfig,
+        jpeg: ByteArray,
+        width: Int,
+        height: Int,
+        maxTokens: Int = 1024,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        validate(config)?.let { return@withContext Result.failure(OpenAiException(it)) }
+        if (jpeg.isEmpty()) {
+            return@withContext Result.failure(OpenAiException("截图数据为空"))
+        }
+
+        val endpoint = normalizeEndpoint(config.baseUrl)
+        val dataUrl = "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(jpeg)
+        val payload = VisionRequest(
+            model = config.model.trim(),
+            messages = listOf(
+                VisionMessage(
+                    role = "user",
+                    content = listOf(
+                        VisionContentPart(
+                            type = "text",
+                            text = visionPrompt(width, height),
+                        ),
+                        VisionContentPart(
+                            type = "image_url",
+                            imageUrl = VisionImageUrl(url = dataUrl),
+                        ),
+                    ),
+                ),
+            ),
+            maxTokens = maxTokens,
+            temperature = 0.0,
+            stream = false,
+        )
+
+        val startedAt = System.nanoTime()
+        log("视觉请求开始 model=${config.model.trim()} jpeg=${jpeg.size}B")
+        try {
+            val request = Request.Builder()
+                .url(endpoint)
+                .header("Authorization", "Bearer ${config.apiKey}")
+                .header("Content-Type", "application/json")
+                .post(json.encodeToString(payload).toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            val response = httpClient.newCall(request).execute()
+            val body = response.use { it.body?.string().orEmpty() }
+            val latencyMs = (System.nanoTime() - startedAt) / 1_000_000
+            log(
+                "视觉请求完成 model=${config.model.trim()} http=${response.code} " +
+                    "response=${body.length}B ${latencyMs}ms",
+            )
+
+            if (!response.isSuccessful) {
+                return@withContext Result.failure(
+                    OpenAiException(
+                        buildHttpError(response.code, body, config.apiKey, vision = true),
+                    ),
+                )
+            }
+
+            when (val parsed = parseVisionContent(body)) {
+                is VisionContent.Content -> Result.success(parsed.text)
+                VisionContent.ReasoningOnly -> Result.failure(
+                    OpenAiException("模型只返回了思考内容，请重试或关闭思考模式"),
+                )
+                VisionContent.Empty -> Result.failure(OpenAiException("视觉模型返回为空"))
+            }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            Result.failure(OpenAiException(mapNetworkError(error, config.apiKey), error))
+        }
+    }
+
     private fun execute(config: ApiConfig, endpoint: String, payload: ChatRequest): Response {
         log("POST $endpoint model=${config.model.trim()} key=${maskSecret(config.apiKey)}")
         val request = Request.Builder()
@@ -163,12 +243,29 @@ class OpenAiClient(
         return null
     }
 
-    private fun buildHttpError(code: Int, body: String, apiKey: String): String {
-        val detail = redact(body, apiKey)
-            .replace(Regex("\\s+"), " ")
-            .trim()
-            .take(ERROR_BODY_MAX_LENGTH)
+    private fun buildHttpError(
+        code: Int,
+        body: String,
+        apiKey: String,
+        vision: Boolean = false,
+    ): String {
+        // Vision responses may echo request data; never include the server body in an exception,
+        // so neither the API key nor the base64 image can leak. Summary below stays actionable.
+        val detail = if (vision) {
+            ""
+        } else {
+            redact(body, apiKey)
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .take(ERROR_BODY_MAX_LENGTH)
+        }
         val summary = when (code) {
+            400 -> if (vision) {
+                "图片请求被拒绝（HTTP 400）：模型可能不支持图片输入，或请求格式不被接受；" +
+                    "请换支持视觉的模型。"
+            } else {
+                "请求格式不被接受（HTTP 400）：请检查模型名称和请求参数。"
+            }
             401, 403 -> "认证失败（HTTP $code）：请检查 API Key 是否正确，以及账号是否有该模型的权限。"
             404 -> "接口不存在（HTTP 404）：请检查 Base URL，通常应类似 https://api.deepseek.com/v1。"
             429 -> "请求被限流或额度不足（HTTP 429）：请稍后重试或检查账户余额。"
@@ -200,6 +297,38 @@ class OpenAiClient(
         return content?.takeIf { it.isNotBlank() }
             ?: (message["reasoning_content"] as? JsonPrimitive)?.contentOrNull.orEmpty()
     }
+
+    /**
+     * Vision replies must contain a real `content` list. A missing content with a non-empty
+     * `reasoning_content` is reported as a failure instead of feeding internal reasoning to the UI.
+     */
+    private fun parseVisionContent(body: String): VisionContent {
+        if (body.isBlank()) return VisionContent.Empty
+        val root = runCatching { json.parseToJsonElement(body) }.getOrNull() as? JsonObject
+            ?: return VisionContent.Empty
+        val choices = root["choices"] as? JsonArray ?: return VisionContent.Empty
+        val first = choices.firstOrNull() as? JsonObject ?: return VisionContent.Empty
+        val message = first["message"] as? JsonObject ?: return VisionContent.Empty
+
+        val content = (message["content"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        if (content.isNotEmpty()) return VisionContent.Content(content)
+
+        val reasoning = (message["reasoning_content"] as? JsonPrimitive)
+            ?.contentOrNull
+            ?.trim()
+            .orEmpty()
+        return if (reasoning.isNotEmpty()) VisionContent.ReasoningOnly else VisionContent.Empty
+    }
+
+    private fun visionPrompt(width: Int, height: Int): String = """
+        你是 Android GUI Agent 的视觉感知模块。请阅读这张手机截图（${width}x${height}），只输出当前界面的元素列表，不要解释。
+        每行格式：
+        [n] 文本 (类型, x,y)
+        - 文本：按钮/输入框/列表项的可见文字；没有文字时用极简图标描述
+        - 类型：Click / Edit / Scroll / Text / Image
+        - x,y：元素中心坐标，归一化到 0~999（x = 中心x / 宽度 * 999，y = 中心y / 高度 * 999）
+        最多 40 行；若界面全黑或没有内容，只输出 EMPTY。
+    """.trimIndent()
 
     private fun previewOf(content: String): String {
         val singleLine = content.replace(Regex("\\s+"), " ").trim()
@@ -265,4 +394,35 @@ class OpenAiClient(
 
     @Serializable
     private data class ThinkingConfig(val type: String)
+
+    @Serializable
+    private data class VisionRequest(
+        val model: String,
+        val messages: List<VisionMessage>,
+        @SerialName("max_tokens") val maxTokens: Int,
+        val temperature: Double,
+        val stream: Boolean,
+    )
+
+    @Serializable
+    private data class VisionMessage(
+        val role: String,
+        val content: List<VisionContentPart>,
+    )
+
+    @Serializable
+    private data class VisionContentPart(
+        val type: String,
+        val text: String? = null,
+        @SerialName("image_url") val imageUrl: VisionImageUrl? = null,
+    )
+
+    @Serializable
+    private data class VisionImageUrl(val url: String)
+
+    private sealed interface VisionContent {
+        data class Content(val text: String) : VisionContent
+        data object ReasoningOnly : VisionContent
+        data object Empty : VisionContent
+    }
 }

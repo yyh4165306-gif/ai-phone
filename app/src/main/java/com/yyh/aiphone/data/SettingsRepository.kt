@@ -35,6 +35,8 @@ class SettingsRepository(context: Context) {
 
     val shizukuEnhanced: Flow<Boolean> = settings.map { it.shizukuEnhanced }
 
+    val overlayEnabled: Flow<Boolean> = settings.map { it.overlayEnabled }
+
     suspend fun saveApiConfig(baseUrl: String, apiKey: String, model: String) {
         dataStore.edit { preferences ->
             preferences[Keys.BASE_URL] = baseUrl.trim()
@@ -63,6 +65,10 @@ class SettingsRepository(context: Context) {
         dataStore.edit { it[Keys.SHIZUKU_ENHANCED] = enabled }
     }
 
+    suspend fun setOverlayEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.OVERLAY_ENABLED] = enabled }
+    }
+
     suspend fun setLastManualPrompt(prompt: String) {
         dataStore.edit { it[Keys.LAST_MANUAL_PROMPT] = prompt }
     }
@@ -76,6 +82,7 @@ class SettingsRepository(context: Context) {
         visionFallback = this[Keys.VISION_FALLBACK] ?: true,
         bixbyCaptureEnabled = this[Keys.BIXBY_CAPTURE_ENABLED] ?: true,
         shizukuEnhanced = this[Keys.SHIZUKU_ENHANCED] ?: false,
+        overlayEnabled = this[Keys.OVERLAY_ENABLED] ?: true,
         lastManualPrompt = this[Keys.LAST_MANUAL_PROMPT] ?: "",
     )
 
@@ -88,6 +95,7 @@ class SettingsRepository(context: Context) {
         val VISION_FALLBACK = booleanPreferencesKey("vision_fallback")
         val BIXBY_CAPTURE_ENABLED = booleanPreferencesKey("bixby_capture_enabled")
         val SHIZUKU_ENHANCED = booleanPreferencesKey("shizuku_enhanced")
+        val OVERLAY_ENABLED = booleanPreferencesKey("overlay_enabled")
         val LAST_MANUAL_PROMPT = stringPreferencesKey("last_manual_prompt")
     }
 }

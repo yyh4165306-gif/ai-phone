@@ -8,14 +8,23 @@ import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import com.yyh.aiphone.agent.ScreenSnapshot
 import com.yyh.aiphone.agent.UiTreePruner
+import com.yyh.aiphone.data.SettingsRepository
 import com.yyh.aiphone.debug.AppLog
+import com.yyh.aiphone.ui.FloatingCapsuleManager
+import com.yyh.aiphone.ui.OverlayMode
+import com.yyh.aiphone.ui.OverlayStatusBus
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 enum class RunMode { IDLE, RUNNING }
@@ -39,12 +48,24 @@ data class ServiceState(
  */
 class TriggerAccessibilityService : AccessibilityService() {
 
+    private var serviceScope: CoroutineScope? = null
+    private var overlayManager: FloatingCapsuleManager? = null
+
+    val overlay: FloatingCapsuleManager?
+        get() = overlayManager
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         lastLoggedPackage = null
         applyIdleConfig()
         _state.update { it.copy(connected = true) }
+        OverlayStatusBus.update(
+            mode = OverlayMode.IDLE,
+            title = "待机",
+            detail = "无障碍已连接",
+        )
+        startOverlay()
         AppLog.i(
             TAG,
             "无障碍服务已连接，进入 IDLE（仅监听 ${BIXBY_PACKAGES.joinToString()}）",
@@ -88,12 +109,14 @@ class TriggerAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        teardownOverlay()
         clearInstance()
         AppLog.i(TAG, "无障碍服务已解绑")
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        teardownOverlay()
         clearInstance()
         AppLog.i(TAG, "无障碍服务已销毁")
         super.onDestroy()
@@ -160,6 +183,7 @@ class TriggerAccessibilityService : AccessibilityService() {
     suspend fun captureSnapshot(maxNodes: Int = 60): ScreenSnapshot? {
         val wasRunning = _state.value.mode == RunMode.RUNNING
         var switchedToRunning = false
+        var snapshot: ScreenSnapshot? = null
         try {
             if (!wasRunning) {
                 // NonCancellable makes the begin/flag hand-off atomic with respect to cancellation.
@@ -171,7 +195,7 @@ class TriggerAccessibilityService : AccessibilityService() {
                 // short window to settle before reading the active window.
                 delay(120)
             }
-            return withContext(Dispatchers.Default) {
+            snapshot = withContext(Dispatchers.Default) {
                 try {
                     UiTreePruner.prune(this@TriggerAccessibilityService, maxNodes)
                 } catch (error: Exception) {
@@ -179,12 +203,27 @@ class TriggerAccessibilityService : AccessibilityService() {
                     null
                 }
             }
+            return snapshot
         } finally {
             if (switchedToRunning) {
                 // Always restore IDLE, even when the caller was cancelled mid-capture.
                 withContext(NonCancellable + Dispatchers.Main.immediate) { endRun() }
+                // Only mirror a debug/overlay capture. A real RUNNING task owns its own status and
+                // must not be overwritten by this temporary switch.
+                snapshot?.let { captured ->
+                    OverlayStatusBus.update(
+                        mode = OverlayMode.IDLE,
+                        title = "已抓取 ${captured.nodes.size} 个节点",
+                        detail = captured.packageName ?: "未知应用",
+                    )
+                }
             }
         }
+    }
+
+    /** Immediately shows or removes the floating ball when the settings switch changes. */
+    fun setOverlayEnabled(enabled: Boolean) {
+        overlayManager?.setEnabled(enabled)
     }
 
     /**
@@ -196,6 +235,36 @@ class TriggerAccessibilityService : AccessibilityService() {
         quality: Int = 70,
     ): com.yyh.aiphone.service.ScreenshotResult =
         AccessibilityScreenCapture.capture(this, maxWidth, quality)
+
+    /**
+     * Creates the overlay manager once per service connection and follows the persisted switch.
+     * The collector is cancelled in onUnbind/onDestroy so no window or coroutine survives.
+     */
+    private fun startOverlay() {
+        serviceScope?.cancel()
+        overlayManager?.destroy()
+        overlayManager = null
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        serviceScope = scope
+        val manager = FloatingCapsuleManager(this)
+        overlayManager = manager
+        scope.launch {
+            SettingsRepository(this@TriggerAccessibilityService).overlayEnabled
+                .catch { error ->
+                    AppLog.w(TAG, "读取悬浮球开关失败: ${error.message}")
+                    emit(true)
+                }
+                .collect { enabled -> manager.setEnabled(enabled) }
+        }
+    }
+
+    private fun teardownOverlay() {
+        overlayManager?.destroy()
+        overlayManager = null
+        serviceScope?.cancel()
+        serviceScope = null
+        OverlayStatusBus.reset()
+    }
 
     private fun applyIdleConfig() {
         val info = serviceInfo ?: run {

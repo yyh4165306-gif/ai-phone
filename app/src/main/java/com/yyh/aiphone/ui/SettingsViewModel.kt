@@ -73,6 +73,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     val shizukuEnhanced: StateFlow<Boolean> = repository.shizukuEnhanced
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
+    val overlayEnabled: StateFlow<Boolean> = repository.overlayEnabled
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
     val serviceState: StateFlow<ServiceState> = TriggerAccessibilityService.state
 
     private val _treeSnapshot = MutableStateFlow<String?>(null)
@@ -204,6 +207,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun setShizukuEnhanced(enabled: Boolean) {
         persist { repository.setShizukuEnhanced(enabled) }
+    }
+
+    fun setOverlayEnabled(enabled: Boolean) {
+        // Apply immediately so the floating ball appears/disappears without waiting for DataStore.
+        TriggerAccessibilityService.current()?.setOverlayEnabled(enabled)
+        persist { repository.setOverlayEnabled(enabled) }
     }
 
     fun captureTree() {

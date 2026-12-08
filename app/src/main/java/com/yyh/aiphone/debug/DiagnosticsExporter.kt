@@ -58,6 +58,13 @@ object DiagnosticsExporter {
                     writeFile(zip, crashFile.name, crashFile)
                 }
                 writeText(zip, "logcat-own.txt", logcat)
+                // Include the most recent debug screenshots so a failed share sheet still leaves
+                // usable evidence for remote debugging.
+                val screensDir = File(appContext.cacheDir, "diagnostics/screens")
+                screensDir.listFiles { file -> file.isFile && file.name.endsWith(".jpg") }
+                    ?.sortedByDescending { it.lastModified() }
+                    ?.take(5)
+                    ?.forEach { screen -> writeFile(zip, "screens/${screen.name}", screen) }
             }
         } catch (error: Throwable) {
             zipFile.delete()
@@ -132,6 +139,7 @@ object DiagnosticsExporter {
         appendLine("视觉截图兜底: ${yesNo(settings.visionFallback)}")
         appendLine("Bixby 语音抢词: ${yesNo(settings.bixbyCaptureEnabled)}")
         appendLine("Shizuku 增强（按需截屏）: ${yesNo(settings.shizukuEnhanced)}")
+        appendLine("悬浮球: ${yesNo(settings.overlayEnabled)}")
         appendLine("上次手动测试指令: ${settings.lastManualPrompt.take(500)}")
     }
 

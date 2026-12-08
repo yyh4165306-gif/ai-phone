@@ -84,6 +84,7 @@ fun SettingsScreen(
     val crashLogCount by viewModel.crashLogCount.collectAsStateWithLifecycle()
     val serviceState by viewModel.serviceState.collectAsStateWithLifecycle()
     val shizukuEnhanced by viewModel.shizukuEnhanced.collectAsStateWithLifecycle()
+    val overlayEnabled by viewModel.overlayEnabled.collectAsStateWithLifecycle()
     val treeSnapshot by viewModel.treeSnapshot.collectAsStateWithLifecycle()
     val screenshotState by viewModel.screenshotShareState.collectAsStateWithLifecycle()
     val repairMessage by viewModel.repairMessage.collectAsStateWithLifecycle()
@@ -318,6 +319,13 @@ fun SettingsScreen(
                     )
                 }
                 HorizontalDivider()
+                SwitchRow(
+                    title = "悬浮球（推荐）",
+                    description = "在其他 App 上点 AI 抓取界面/查看执行流程；静态窗口，不增加后台唤醒。",
+                    checked = overlayEnabled,
+                    onCheckedChange = viewModel::setOverlayEnabled,
+                )
+                HorizontalDivider()
                 val shizukuActionLabel = when (shizukuStatus) {
                     ShizukuStatus.READY -> "刷新"
                     ShizukuStatus.NOT_AUTHORIZED -> "授权"
@@ -417,6 +425,16 @@ fun SettingsScreen(
             }
 
             SectionCard(title = "调试与诊断") {
+                Text(
+                    text = "要抓取微信/支付宝等目标 App，请先打开目标 App，点悬浮球 AI → 抓取当前界面。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "下方「抓取当前界面」按钮只能抓取 AI Phone 自己的界面。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Button(
                     onClick = viewModel::captureTree,
                     modifier = Modifier.fillMaxWidth(),
@@ -505,7 +523,7 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = "阶段二：省电无障碍壳、界面树剪枝、无障碍截屏与按需 Shizuku 已接入。执行引擎、悬浮胶囊与 Bixby 抢词将在后续阶段接入。",
+                    text = "阶段二：省电无障碍壳、界面树剪枝、无障碍截屏、悬浮球抓取面板与按需 Shizuku 已接入。执行引擎、安全门控与 Bixby 抢词将在后续阶段接入。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

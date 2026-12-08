@@ -1,0 +1,810 @@
+package com.yyh.aiphone.ui
+
+import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import com.yyh.aiphone.MainActivity
+import com.yyh.aiphone.debug.AppLog
+import com.yyh.aiphone.debug.DiagnosticsExporter
+import com.yyh.aiphone.service.AccessibilityScreenCapture
+import com.yyh.aiphone.service.ScreenshotResult
+import com.yyh.aiphone.service.TriggerAccessibilityService
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Code-built accessibility overlay: a draggable floating ball plus a status panel and a tree-result
+ * panel. Everything is a static View (no timers, polling, background wake-ups or network); work
+ * happens only after the user taps a button.
+ *
+ * Windows use [WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY], which the accessibility
+ * service already owns, so no SYSTEM_ALERT_WINDOW permission, notification or foreground service is
+ * needed. Nothing here is focusable, keeping the target app as the active window.
+ */
+@SuppressLint("ClickableViewAccessibility", "SetTextI18n")
+class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
+
+    private val windowManager = service.getSystemService(WindowManager::class.java)
+    private val prefs = service.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val darkMode = (service.resources.configuration.uiMode and
+        Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    private val density = service.resources.displayMetrics.density
+
+    private var bubbleView: TextView? = null
+    private var bubbleParams: WindowManager.LayoutParams? = null
+    private var bubbleAttached = false
+
+    private var panelView: LinearLayout? = null
+    private var panelParams: WindowManager.LayoutParams? = null
+    private var panelAttached = false
+    private var panelStatusDot: View? = null
+    private var panelStatusTitle: TextView? = null
+    private var panelDetail: TextView? = null
+    private var panelFlow: TextView? = null
+
+    private var resultView: View? = null
+    private var resultParams: WindowManager.LayoutParams? = null
+    private var resultAttached = false
+    private var resultText: String = ""
+
+    private var enabled = true
+    private var destroyed = false
+    private var capturing = false
+    private var screenshotting = false
+
+    private var downRawX = 0f
+    private var downRawY = 0f
+    private var startX = 0
+    private var startY = 0
+    private var dragging = false
+
+    init {
+        scope.launch {
+            OverlayStatusBus.state.collect { state -> setStatus(state) }
+        }
+    }
+
+    fun show() {
+        if (destroyed || !enabled) return
+        ensureBubble()
+        attachBubble()
+        setStatus(OverlayStatusBus.state.value)
+    }
+
+    fun hide() {
+        if (destroyed) return
+        detachResult()
+        detachPanel()
+        detachBubble()
+    }
+
+    fun destroy() {
+        if (destroyed) return
+        destroyed = true
+        detachResult()
+        detachPanel()
+        detachBubble()
+        bubbleView = null
+        bubbleParams = null
+        panelView = null
+        panelParams = null
+        panelStatusDot = null
+        panelStatusTitle = null
+        panelDetail = null
+        panelFlow = null
+        resultView = null
+        resultParams = null
+        scope.cancel()
+    }
+
+    fun setEnabled(enabled: Boolean) {
+        if (destroyed) return
+        this.enabled = enabled
+        if (enabled) show() else hide()
+    }
+
+    fun setStatus(state: OverlayState) {
+        if (destroyed) return
+        val color = bubbleColor(state.mode)
+        bubbleView?.background = oval(color)
+        panelStatusDot?.background = oval(color)
+        panelStatusTitle?.text = state.title
+        panelStatusTitle?.setTextColor(color)
+        panelDetail?.text = state.detail
+        val recent = state.steps.takeLast(MAX_PANEL_STEPS)
+        panelFlow?.text = if (recent.isEmpty()) "暂无执行流程" else recent.joinToString("\n")
+    }
+
+    /** Reads the target app tree and shows it in the result panel. */
+    suspend fun captureTargetTree() {
+        if (destroyed || capturing) return
+        capturing = true
+        val previousMode = OverlayStatusBus.state.value.mode
+        try {
+            OverlayStatusBus.update(
+                mode = OverlayMode.RUNNING,
+                title = "正在抓取…",
+                detail = "读取目标 App 界面",
+            )
+            val snapshot = service.captureSnapshot(80)
+            if (snapshot == null || snapshot.nodes.isEmpty()) {
+                AppLog.w(TAG, "抓取失败: 空树")
+                showToast("未抓到界面：请确认无障碍已开启，并先打开目标 App")
+                OverlayStatusBus.update(
+                    mode = OverlayMode.ERROR,
+                    title = "抓取失败",
+                    detail = "界面树为空",
+                )
+                return
+            }
+
+            val packageName = snapshot.packageName ?: "未知应用"
+            val nodeCount = snapshot.nodes.size
+            resultText = snapshot.formatForPrompt()
+            detachPanel()
+            showResultPanel(resultText, "app: $packageName · $nodeCount 节点")
+            OverlayStatusBus.update(
+                mode = if (previousMode == OverlayMode.RUNNING) {
+                    OverlayMode.RUNNING
+                } else {
+                    OverlayMode.IDLE
+                },
+                title = "已抓取 $nodeCount 个节点",
+                detail = packageName,
+            )
+            OverlayStatusBus.appendStep("抓取界面: $packageName · $nodeCount 节点")
+            AppLog.i(TAG, "抓取 pkg=$packageName nodes=$nodeCount")
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            AppLog.e(TAG, "抓取界面异常: ${error.message}", error)
+            showToast("未抓到界面：请确认无障碍已开启，并先打开目标 App")
+            OverlayStatusBus.update(
+                mode = OverlayMode.ERROR,
+                title = "抓取失败",
+                detail = error.message ?: "未知错误",
+            )
+        } finally {
+            capturing = false
+        }
+    }
+
+    /** Hides every overlay window, takes an accessibility screenshot, then shares it. */
+    fun captureScreenshotAndShare() {
+        if (destroyed || screenshotting) return
+        screenshotting = true
+        val targets = listOfNotNull(
+            bubbleView?.let { view -> view to bubbleParams },
+            panelView?.let { view -> view to panelParams },
+            resultView?.let { view -> view to resultParams },
+        )
+        val previousVisibility = targets.map { (view, _) -> view.visibility }
+        scope.launch {
+            try {
+                targets.forEach { (view, params) ->
+                    view.visibility = View.GONE
+                    // Window alpha is a second guarantee against a stale surface being captured.
+                    params?.let {
+                        it.alpha = 0f
+                        runCatching { windowManager.updateViewLayout(view, it) }
+                    }
+                }
+                OverlayStatusBus.update(
+                    mode = OverlayMode.RUNNING,
+                    title = "正在截屏…",
+                    detail = "已临时隐藏悬浮层",
+                )
+                delay(HIDE_BEFORE_SCREENSHOT_MS)
+
+                when (val result = service.captureScreenshot(720, 70)) {
+                    is ScreenshotResult.Success -> {
+                        val file = withContext(Dispatchers.IO) {
+                            AccessibilityScreenCapture.saveToCache(service, result)
+                        }
+                        if (file == null) {
+                            AppLog.w(TAG, "截屏已获取但保存失败")
+                            showToast("截屏已获取，但保存失败")
+                            OverlayStatusBus.update(
+                                mode = OverlayMode.ERROR,
+                                title = "截屏失败",
+                                detail = "保存到缓存失败",
+                            )
+                        } else {
+                            val shared = runCatching {
+                                DiagnosticsExporter.shareScreenshot(service, file)
+                            }.isSuccess
+                            when {
+                                result.black -> {
+                                    showToast("截屏全黑，可能受安全保护")
+                                    OverlayStatusBus.update(
+                                        mode = OverlayMode.ERROR,
+                                        title = "截屏全黑",
+                                        detail = "可能受 FLAG_SECURE 保护，已保存并尝试分享",
+                                    )
+                                }
+                                !shared -> {
+                                    OverlayStatusBus.update(
+                                        mode = OverlayMode.ERROR,
+                                        title = "截屏已保存",
+                                        detail = "无法打开分享面板",
+                                    )
+                                }
+                                else -> {
+                                    OverlayStatusBus.update(
+                                        mode = OverlayMode.IDLE,
+                                        title = "截屏已分享",
+                                        detail = file.name,
+                                    )
+                                }
+                            }
+                            OverlayStatusBus.appendStep(
+                                "截屏: " + if (result.black) {
+                                    "全黑"
+                                } else {
+                                    "${result.width}x${result.height}"
+                                },
+                            )
+                            AppLog.i(TAG, "截屏 ${file.name} black=${result.black}")
+                        }
+                    }
+                    is ScreenshotResult.Failure -> {
+                        AppLog.w(TAG, "截屏失败: ${result.message}")
+                        showToast("截屏失败：${result.message}")
+                        OverlayStatusBus.update(
+                            mode = OverlayMode.ERROR,
+                            title = "截屏失败",
+                            detail = result.message,
+                        )
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                AppLog.e(TAG, "截屏异常: ${error.message}", error)
+                showToast("截屏失败：${error.message ?: "未知错误"}")
+                OverlayStatusBus.update(
+                    mode = OverlayMode.ERROR,
+                    title = "截屏失败",
+                    detail = error.message ?: "未知错误",
+                )
+            } finally {
+                targets.forEachIndexed { index, (view, params) ->
+                    view.visibility = previousVisibility[index]
+                    params?.let {
+                        it.alpha = 1f
+                        runCatching { windowManager.updateViewLayout(view, it) }
+                    }
+                }
+                screenshotting = false
+            }
+        }
+    }
+
+    /** Stage three uses this to mirror agent steps into the same panel. */
+    fun updateFlowStep(step: String) {
+        OverlayStatusBus.appendStep(step)
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Bubble
+
+    private fun ensureBubble() {
+        if (bubbleView != null) return
+        val size = dp(48)
+        val state = OverlayStatusBus.state.value
+        val view = TextView(service).apply {
+            text = "AI"
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            contentDescription = "AI Phone 悬浮球"
+            background = oval(bubbleColor(state.mode))
+            elevation = dpF(8f)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { togglePanel() }
+        }
+        view.setOnTouchListener { touched, event -> handleBubbleTouch(touched, event) }
+        val params = WindowManager.LayoutParams(
+            size,
+            size,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            BASE_FLAGS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = clampX(loadPosition(KEY_BUBBLE_X, defaultBubbleX(size)), size)
+            y = clampY(loadPosition(KEY_BUBBLE_Y, dp(160)), size)
+        }
+        bubbleView = view
+        bubbleParams = params
+    }
+
+    private fun attachBubble() {
+        if (bubbleAttached) return
+        val view = bubbleView ?: return
+        val params = bubbleParams ?: return
+        bubbleAttached = runCatching { windowManager.addView(view, params) }
+            .onFailure { AppLog.w(TAG, "添加悬浮球失败: ${it.message}") }
+            .isSuccess
+    }
+
+    private fun detachBubble() {
+        val view = bubbleView
+        if (bubbleAttached && view != null) {
+            runCatching { windowManager.removeView(view) }
+        }
+        bubbleAttached = false
+    }
+
+    private fun handleBubbleTouch(view: View, event: MotionEvent): Boolean {
+        val params = bubbleParams ?: return false
+        val size = dp(48)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downRawX = event.rawX
+                downRawY = event.rawY
+                startX = params.x
+                startY = params.y
+                dragging = false
+                return true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                val dx = event.rawX - downRawX
+                val dy = event.rawY - downRawY
+                if (!dragging && hypot(dx.toDouble(), dy.toDouble()) >= dp(8)) {
+                    dragging = true
+                }
+                if (dragging) {
+                    params.x = clampX(startX + dx.roundToInt(), size)
+                    params.y = clampY(startY + dy.roundToInt(), size)
+                    runCatching { windowManager.updateViewLayout(view, params) }
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_UP -> {
+                if (dragging) {
+                    savePosition(params.x, params.y)
+                } else {
+                    view.performClick()
+                }
+                dragging = false
+                return true
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                if (dragging) savePosition(params.x, params.y)
+                dragging = false
+                return true
+            }
+        }
+        return false
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Status panel
+
+    private fun ensurePanel() {
+        if (panelView != null) return
+        val state = OverlayStatusBus.state.value
+        val root = LinearLayout(service).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = roundedRect(cardColor(), 20)
+            elevation = dpF(12f)
+        }
+
+        root.addView(
+            label("AI Phone", 18f, textColor(), bold = true),
+            fullWidthParams(bottom = dp(4)),
+        )
+
+        val statusRow = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val dot = View(service).apply { background = oval(bubbleColor(state.mode)) }
+        statusRow.addView(dot, LinearLayout.LayoutParams(dp(8), dp(8)).apply {
+            rightMargin = dp(8)
+        })
+        val statusTitle = label(state.title, 13f, bubbleColor(state.mode), bold = true)
+        statusRow.addView(statusTitle, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
+        root.addView(statusRow, fullWidthParams(bottom = dp(4)))
+
+        val detail = label(state.detail, 11f, secondaryTextColor())
+        root.addView(detail, fullWidthParams(bottom = dp(8)))
+
+        root.addView(
+            label("执行流程", 11f, secondaryTextColor(), bold = true),
+            fullWidthParams(bottom = dp(4)),
+        )
+        val flow = label("暂无执行流程", 11f, secondaryTextColor(), mono = true).apply {
+            maxLines = MAX_PANEL_STEPS
+            setLineSpacing(0f, 1.1f)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            background = roundedRect(surfaceVariantColor(), 8)
+        }
+        root.addView(
+            flow,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(10) },
+        )
+
+        val grab = actionButton("抓取当前界面", primary = true) {
+            scope.launch { captureTargetTree() }
+        }
+        root.addView(grab, fullWidthParams(bottom = dp(8)))
+
+        val screenshot = actionButton("截屏并分享", primary = false) {
+            captureScreenshotAndShare()
+        }
+        root.addView(screenshot, fullWidthParams(bottom = dp(8)))
+
+        val settings = actionButton("打开设置", primary = false) { openSettings() }
+        root.addView(settings, fullWidthParams(bottom = dp(8)))
+
+        val collapse = actionButton("收起", primary = false) { detachPanel() }
+        root.addView(collapse, fullWidthParams(bottom = dp(4)))
+
+        val hint = label("先打开目标 App，再点 AI → 抓取当前界面", 10f, secondaryTextColor()).apply {
+            gravity = Gravity.CENTER
+        }
+        root.addView(hint, fullWidthParams(top = dp(6)))
+
+        val params = WindowManager.LayoutParams(
+            dp(320),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            BASE_FLAGS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+        }
+
+        panelView = root
+        panelParams = params
+        panelStatusDot = dot
+        panelStatusTitle = statusTitle
+        panelDetail = detail
+        panelFlow = flow
+    }
+
+    private fun attachPanel() {
+        if (panelAttached) return
+        ensurePanel()
+        val view = panelView ?: return
+        val params = panelParams ?: return
+        val bubble = bubbleParams
+        if (bubble != null) {
+            params.x = clampX(bubble.x, dp(320))
+            params.y = clampY(bubble.y, dp(48))
+        }
+        runCatching { windowManager.addView(view, params) }
+            .onFailure {
+                AppLog.w(TAG, "添加状态面板失败: ${it.message}")
+                return
+            }
+        panelAttached = true
+        setStatus(OverlayStatusBus.state.value)
+        // Once measured, move the panel up if it would run past the bottom edge.
+        view.post {
+            val overflow = params.y + view.height - screenHeight()
+            if (overflow > 0) {
+                params.y = clampY(params.y - overflow, view.height)
+                runCatching { windowManager.updateViewLayout(view, params) }
+            }
+        }
+    }
+
+    private fun detachPanel() {
+        val view = panelView
+        if (panelAttached && view != null) {
+            runCatching { windowManager.removeView(view) }
+        }
+        panelAttached = false
+    }
+
+    private fun togglePanel() {
+        if (destroyed) return
+        if (panelAttached) detachPanel() else attachPanel()
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Result panel
+
+    private fun showResultPanel(text: String, meta: String) {
+        if (destroyed) return
+        detachResult()
+        resultText = text
+        val view = buildResultPanel(text, meta)
+        val params = WindowManager.LayoutParams(
+            dp(340),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            BASE_FLAGS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.CENTER
+        }
+        runCatching { windowManager.addView(view, params) }
+            .onFailure {
+                AppLog.w(TAG, "显示结果面板失败: ${it.message}")
+                return
+            }
+        resultView = view
+        resultParams = params
+        resultAttached = true
+    }
+
+    private fun detachResult() {
+        val view = resultView
+        if (resultAttached && view != null) {
+            runCatching { windowManager.removeView(view) }
+        }
+        resultAttached = false
+    }
+
+    private fun buildResultPanel(text: String, meta: String): View {
+        val card = LinearLayout(service).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = roundedRect(cardColor(), 20)
+            elevation = dpF(12f)
+        }
+
+        val title = label("当前界面", 16f, textColor(), bold = true)
+        val metaView = label(meta, 11f, secondaryTextColor())
+        val body = TextView(service).apply {
+            this.text = text
+            typeface = Typeface.MONOSPACE
+            textSize = 11f
+            setTextColor(textColor())
+            setLineSpacing(0f, 1.15f)
+        }
+
+        val buttons = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        val copy = actionButton("复制全部", primary = true) { copyResult() }
+        val close = actionButton("关闭", primary = false) { detachResult() }
+        buttons.addView(copy, LinearLayout.LayoutParams(
+            0,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            1f,
+        ).apply { rightMargin = dp(8) })
+        buttons.addView(close, LinearLayout.LayoutParams(
+            0,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            1f,
+        ))
+
+        val contentWidth = dp(340) - dp(32)
+        val titleHeight = measuredHeight(title, contentWidth)
+        val metaHeight = measuredHeight(metaView, contentWidth)
+        val buttonHeight = measuredHeight(buttons, contentWidth)
+        val bodyHeight = measuredHeight(body, contentWidth)
+
+        val fixedHeight = dp(32) + titleHeight + dp(4) + metaHeight + dp(8) +
+            dp(10) + buttonHeight
+        val maxScrollHeight = (dp(420) - fixedHeight).coerceAtLeast(dp(120))
+        val scrollHeight = (bodyHeight + dp(2)).coerceAtMost(maxScrollHeight)
+
+        val scroll = MaxHeightScrollView(service, maxScrollHeight)
+        scroll.addView(body, ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
+
+        card.addView(title, fullWidthParams(bottom = dp(4)))
+        card.addView(metaView, fullWidthParams(bottom = dp(8)))
+        card.addView(
+            scroll,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                scrollHeight,
+            ).apply { bottomMargin = dp(10) },
+        )
+        card.addView(buttons, fullWidthParams())
+        return card
+    }
+
+    private fun copyResult() {
+        val clipboard = service.getSystemService(ClipboardManager::class.java)
+        if (clipboard == null) {
+            showToast("无法访问剪贴板")
+            return
+        }
+        clipboard.setPrimaryClip(ClipData.newPlainText("AI Phone 界面文本", resultText))
+        showToast("已复制界面文本")
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Settings entry
+
+    private fun openSettings() {
+        detachResult()
+        detachPanel()
+        val intent = Intent(service, MainActivity::class.java).addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP,
+        )
+        runCatching { service.startActivity(intent) }
+            .onFailure { AppLog.w(TAG, "打开设置失败: ${it.message}") }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // View / color helpers
+
+    private fun fullWidthParams(bottom: Int = 0, top: Int = 0): LinearLayout.LayoutParams =
+        LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply {
+            bottomMargin = bottom
+            topMargin = top
+        }
+
+    private fun label(
+        text: String,
+        sizeSp: Float,
+        color: Int,
+        bold: Boolean = false,
+        mono: Boolean = false,
+    ): TextView = TextView(service).apply {
+        this.text = text
+        textSize = sizeSp
+        setTextColor(color)
+        when {
+            mono -> typeface = Typeface.MONOSPACE
+            bold -> typeface = Typeface.DEFAULT_BOLD
+        }
+    }
+
+    private fun actionButton(text: String, primary: Boolean, onClick: () -> Unit): TextView {
+        val accent = accentColor()
+        val background = if (primary) {
+            roundedRect(accent, 12)
+        } else {
+            roundedRect(Color.TRANSPARENT, 12, accent)
+        }
+        return TextView(service).apply {
+            this.text = text
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(if (primary) Color.WHITE else accent)
+            this.background = background
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun oval(color: Int): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(color)
+    }
+
+    private fun roundedRect(
+        color: Int,
+        radiusDp: Int,
+        strokeColor: Int? = null,
+    ): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = dpF(radiusDp.toFloat())
+        setColor(color)
+        if (strokeColor != null) setStroke(dp(1), strokeColor)
+    }
+
+    private fun measuredHeight(view: View, widthPx: Int): Int {
+        view.measure(
+            View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+        )
+        return view.measuredHeight
+    }
+
+    private fun bubbleColor(mode: OverlayMode): Int = when (mode) {
+        OverlayMode.IDLE -> if (darkMode) 0xFF7986CB.toInt() else 0xFF3F51B5.toInt()
+        OverlayMode.RUNNING -> if (darkMode) 0xFF81C784.toInt() else 0xFF2E7D32.toInt()
+        OverlayMode.WAITING_HUMAN -> if (darkMode) 0xFFFB8C00.toInt() else 0xFFE65100.toInt()
+        OverlayMode.ERROR -> if (darkMode) 0xFFEF5350.toInt() else 0xFFBA1A1A.toInt()
+    }
+
+    private fun accentColor(): Int = if (darkMode) 0xFF7986CB.toInt() else 0xFF3F51B5.toInt()
+
+    private fun cardColor(): Int = if (darkMode) 0xFF1E1E1E.toInt() else 0xFFFFFFFF.toInt()
+
+    private fun textColor(): Int = if (darkMode) 0xFFE6E1E5.toInt() else 0xFF1C1B1F.toInt()
+
+    private fun secondaryTextColor(): Int =
+        if (darkMode) 0xFFCAC4D0.toInt() else 0xFF49454F.toInt()
+
+    private fun surfaceVariantColor(): Int =
+        if (darkMode) 0xFF2B2B2B.toInt() else 0xFFF2F2F7.toInt()
+
+    private fun dp(value: Int): Int = (value * density).roundToInt()
+
+    private fun dpF(value: Float): Float = value * density
+
+    private fun screenWidth(): Int = service.resources.displayMetrics.widthPixels
+
+    private fun screenHeight(): Int = service.resources.displayMetrics.heightPixels
+
+    private fun clampX(x: Int, widthPx: Int): Int =
+        x.coerceIn(0, (screenWidth() - widthPx).coerceAtLeast(0))
+
+    private fun clampY(y: Int, heightPx: Int): Int =
+        y.coerceIn(0, (screenHeight() - heightPx).coerceAtLeast(0))
+
+    private fun defaultBubbleX(size: Int): Int =
+        (screenWidth() - size - dp(8)).coerceAtLeast(0)
+
+    private fun loadPosition(key: String, default: Int): Int = prefs.getInt(key, default)
+
+    private fun savePosition(x: Int, y: Int) {
+        prefs.edit().putInt(KEY_BUBBLE_X, x).putInt(KEY_BUBBLE_Y, y).apply()
+    }
+
+    private fun showToast(message: String) {
+        Toast.makeText(service, message, Toast.LENGTH_LONG).show()
+    }
+
+    /** Standard scroll view whose measured height never exceeds [maxHeightPx]. */
+    private class MaxHeightScrollView(
+        context: Context,
+        private val maxHeightPx: Int,
+    ) : ScrollView(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val bounded = MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST)
+            super.onMeasure(widthMeasureSpec, bounded)
+        }
+    }
+
+    private companion object {
+        const val TAG = "Overlay"
+        const val PREFS_NAME = "overlay_prefs"
+        const val KEY_BUBBLE_X = "bubble_x"
+        const val KEY_BUBBLE_Y = "bubble_y"
+        const val MAX_PANEL_STEPS = 6
+        const val HIDE_BEFORE_SCREENSHOT_MS = 120L
+
+        const val BASE_FLAGS = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+    }
+}

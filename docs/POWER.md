@@ -3,11 +3,11 @@
 目标设备：三星 Galaxy S23 Ultra（港版系统，Android 15/16，免 Root，Knox 0x0）。
 硬性目标：正常待机一天，AI Phone 自身耗电 **< 1%**。
 
-本文只描述阶段二已经落地的能力。执行引擎、悬浮胶囊、TTS、Bixby 文本抓取等后续阶段不会改变待机基线：所有重活都必须在显式触发后按需启动，结束即释放。
+本文只描述阶段二已经落地的能力。执行引擎、人工确认胶囊、TTS、Bixby 文本抓取等后续阶段不会改变待机基线：所有重活都必须在显式触发后按需启动，结束即释放。
 
 ## 1. 结论先行
 
-- 待机时唯一的常驻组件是一个无障碍服务连接，没有前台服务、常驻通知、AlarmManager、JobScheduler、轮询、WebSocket 或 WakeLock。
+- 待机时唯一的常驻组件是一个无障碍服务连接（外加一个无定时器的静态悬浮窗），没有前台服务、常驻通知、AlarmManager、JobScheduler、轮询、WebSocket 或 WakeLock。
 - 待机时无障碍服务只订阅 Bixby 的两个包名，并只接收 `TYPE_WINDOW_STATE_CHANGED` 与 `TYPE_WINDOW_CONTENT_CHANGED`。用户刷微信、看视频、息屏时，系统不会把事件 IPC 到本 App。
 - 收到待机事件时只做两件事：计数、按包名变化写一条 DEBUG 日志。**绝不遍历无障碍树、绝不截屏、绝不联网**。
 - 截屏只在用户点击按钮（后续是模型判断需要视觉兜底）时发生；Shizuku 只在按钮触发时短暂 bind，用完立即 `destroy()` + `unbindUserService()`。
@@ -102,9 +102,21 @@
 5. 如待机事件持续增长：先确认是否误触 Bixby；若没有，记录 `lastEventPackage`，后续版本可据此收窄 `BIXBY_PACKAGES`。
 6. 可多次测量取平均。不同系统版本、信号强度、AOD 设置会造成基线差异；验收关注 AI Phone 自身占比，而不是整机总耗电。
 
-## 8. 明确不做的事
+## 8. 悬浮球（静态入口）
+
+悬浮球用于在目标 App（微信 / 支付宝 / 淘宝等）上层直接触发抓取和截屏，不依赖先回到 AI Phone 设置页。
+
+- 窗口类型是 `WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY`，由无障碍服务直接添加；不需要 `SYSTEM_ALERT_WINDOW`，也没有通知、前台服务或常驻 Shizuku UserService。
+- 悬浮球是静态 View：没有定时器、轮询、WakeLock 或网络请求，待机时只保留一个 48dp 圆点和点击监听，不读取无障碍树。
+- 只有用户点击「抓取当前界面」时才临时 `beginRun()`（放开全局窗口读取），读一次树后立即 `endRun()` 恢复 IDLE；只有点击「截屏并分享」时才调用一次无障碍截屏。
+- 抓取时优先从 `service.windows` 中挑选目标 App 的 `TYPE_APPLICATION` 窗口（排除本 App 包名），并优先 active 窗口，因此悬浮面板/结果面板不会导致抓到 AI Phone 自己。
+- 截屏前把气泡、面板、结果面板临时设为 `View.GONE` 并等待 120ms，完成后恢复；截屏图片里不会出现悬浮层。
+- 位置保存在 `SharedPreferences("overlay_prefs")`，重启后恢复；设置页可以关闭悬浮球，关闭后立即移除窗口。
+- 该静态窗口不改变 < 1% / 天的待机基线；真正遍历树、截屏、联网仍然只由用户显式操作触发。
+
+## 9. 明确不做的事
 
 - 不新增前台服务、常驻通知、AlarmManager、JobScheduler、轮询、WebSocket、常驻 WakeLock。
 - 不在待机态遍历无障碍树或截屏。
 - 不注册常驻 Shizuku UserService。
-- 不在阶段二实现 Bixby 文本抓取、执行闭环、悬浮胶囊、TTS、默认助手、QS 磁贴、分享入口或 Tasker receiver。
+- 不在阶段二实现 Bixby 文本抓取、执行闭环、人工确认胶囊、TTS、默认助手、QS 磁贴、分享入口或 Tasker receiver。

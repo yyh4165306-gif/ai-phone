@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import com.yyh.aiphone.debug.AppLog
 
 /**
  * Lightweight, side-effect free representation of an accessibility node.
@@ -77,31 +78,54 @@ object UiTreePruner {
         if (width <= 0 || height <= 0) return null
 
         var root: AccessibilityNodeInfo? = null
-        var fallbackWindow: AccessibilityWindowInfo? = null
         var windows: List<AccessibilityWindowInfo> = emptyList()
         val pendingNodes = ArrayDeque<AccessibilityNodeInfo>()
 
         try {
-            root = runCatching { service.rootInActiveWindow }.getOrNull()
+            // Prefer a real app window over rootInActiveWindow: while our accessibility overlay
+            // panel is open, the active root can be AI Phone itself. service.windows is populated
+            // during RUNNING (FLAG_RETRIEVE_INTERACTIVE_WINDOWS) and includes TYPE_APPLICATION
+            // windows for the app the user is actually looking at.
+            windows = runCatching { service.windows }.getOrDefault(emptyList())
+            val ownPackage = service.packageName
+            val appWindows = windows
+                .filter { window ->
+                    safe(-1) { window.type } == AccessibilityWindowInfo.TYPE_APPLICATION
+                }
+                .sortedWith(
+                    compareByDescending<AccessibilityWindowInfo> { window ->
+                        safe(false) { window.isActive }
+                    }.thenByDescending { window ->
+                        safe(0) { window.layer }
+                    },
+                )
+            for (window in appWindows) {
+                val candidate = runCatching { window.root }.getOrNull() ?: continue
+                val candidatePackage = runCatching {
+                    candidate.packageName?.toString()
+                }.getOrNull()
+                if (candidatePackage == ownPackage) {
+                    // Never treat our own settings activity as the target app.
+                    recycleNode(candidate)
+                    continue
+                }
+                root = candidate
+                AppLog.d(
+                    "UiTree",
+                    "选中应用窗口 pkg=$candidatePackage " +
+                        "active=${safe(false) { window.isActive }} " +
+                        "layer=${safe(0) { window.layer }}",
+                )
+                break
+            }
+
             if (root == null) {
-                windows = runCatching { service.windows }.getOrDefault(emptyList())
-                val ownPackage = service.packageName
-                val ordered = windows.sortedByDescending { window ->
-                    runCatching { window.isActive }.getOrDefault(false)
+                // Fallback: no other application window is visible, keep the old behavior.
+                root = runCatching { service.rootInActiveWindow }.getOrNull()
+                val fallbackPackage = root?.let {
+                    runCatching { it.packageName?.toString() }.getOrNull()
                 }
-                for (window in ordered) {
-                    val type = runCatching { window.type }.getOrDefault(-1)
-                    if (type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
-                    val candidate = runCatching { window.root }.getOrNull() ?: continue
-                    val candidatePackage = runCatching { candidate.packageName?.toString() }.getOrNull()
-                    if (candidatePackage == ownPackage) {
-                        recycleNode(candidate)
-                        continue
-                    }
-                    root = candidate
-                    fallbackWindow = window
-                    break
-                }
+                AppLog.d("UiTree", "回退 rootInActiveWindow pkg=$fallbackPackage")
             }
 
             val activeRoot = root ?: return null
@@ -214,8 +238,7 @@ object UiTreePruner {
                 recycleNode(pendingNodes.removeLast())
             }
             root?.let(::recycleNode)
-            windows.forEach { window -> if (window !== fallbackWindow) recycleWindow(window) }
-            fallbackWindow?.let(::recycleWindow)
+            windows.forEach(::recycleWindow)
         }
     }
 

@@ -12,6 +12,7 @@ data class AppSettings(
     val visionFallback: Boolean = true,
     val bixbyCaptureEnabled: Boolean = true,
     val shizukuEnhanced: Boolean = false,
+    val overlayEnabled: Boolean = true,
     val lastManualPrompt: String = "",
 ) {
     companion object {

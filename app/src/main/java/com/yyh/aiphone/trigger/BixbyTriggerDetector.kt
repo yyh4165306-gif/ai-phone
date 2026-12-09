@@ -50,7 +50,6 @@ object BixbyTriggerDetector {
     private val VOICE_CLASS_HINTS = listOf(
         "voice",
         "listening",
-        "assistant",
         "overlay",
     )
 
@@ -64,7 +63,7 @@ object BixbyTriggerDetector {
     )
 
     /**
-     * Excluded only when the class has no voice/listening/assistant/overlay hint. This keeps e.g.
+     * Excluded only when the class has no voice/listening/overlay hint. This keeps e.g.
      * `BixbyVoiceMainActivity` eligible while still rejecting plain main/home screens.
      */
     private val SOFT_EXCLUDED_CLASS_HINTS = listOf(

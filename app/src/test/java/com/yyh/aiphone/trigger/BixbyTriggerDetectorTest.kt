@@ -30,7 +30,7 @@ class BixbyTriggerDetectorTest {
     }
 
     @Test
-    fun `listening and assistant classes match`() {
+    fun `listening class still matches`() {
         assertEquals(
             BixbyEventVerdict.VoiceUi(matchedClass = true, matchedText = false),
             BixbyTriggerDetector.inspect(
@@ -38,13 +38,39 @@ class BixbyTriggerDetectorTest {
                 emptyList(),
             ),
         )
+    }
+
+    @Test
+    fun `assistant home and launcher classes are excluded`() {
         assertEquals(
-            BixbyEventVerdict.VoiceUi(matchedClass = true, matchedText = false),
+            BixbyEventVerdict.ExcludedClass,
             BixbyTriggerDetector.inspect(
-                "com.samsung.android.bixby.agent.BixbyAssistantView",
+                "com.samsung.android.bixby.assistanthome.AssistantHomeMainActivity",
                 emptyList(),
             ),
         )
+        assertEquals(
+            BixbyEventVerdict.ExcludedClass,
+            BixbyTriggerDetector.inspect(
+                "com.samsung.android.bixby.assistanthome.AssistantHomeLauncherActivity",
+                emptyList(),
+            ),
+        )
+    }
+
+    @Test
+    fun `known voice and listening classes still match after assistant removal`() {
+        listOf(
+            "com.samsung.android.bixby.agent.ForcedListeningActivity",
+            "com.samsung.android.bixby.agent.MainVoiceInteractionService",
+            "com.samsung.android.bixby.agent.QuickCommandVoiceInputActivity",
+        ).forEach { className ->
+            assertEquals(
+                className,
+                BixbyEventVerdict.VoiceUi(matchedClass = true, matchedText = false),
+                BixbyTriggerDetector.inspect(className, emptyList()),
+            )
+        }
     }
 
     @Test

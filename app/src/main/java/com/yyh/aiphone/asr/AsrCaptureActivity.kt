@@ -720,7 +720,11 @@ class AsrCaptureActivity : ComponentActivity() {
             waitingForEngine = false
             if (destroyed || published || listening) return@launch
             if (engine != null) {
-                startCapture()
+                // The user already heard the first "请说" and may have started speaking while
+                // the model was loading. Prompt again so the microphone opens right after a
+                // fresh prompt instead of silently dropping the beginning of the utterance.
+                // The next beginListening() sees engine != null and starts capture directly.
+                speakPromptThenListen()
             } else {
                 showRetry("语音模型加载失败，请重试")
             }

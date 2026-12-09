@@ -286,18 +286,21 @@ class BixbyVoiceTrigger(
      * Sends BACK on the main thread and waits for Bixby to leave the foreground. Bixby may close
      * itself during the 350 ms confirmation window, so never send BACK without re-checking first:
      * an unconditional BACK would navigate the underlying app (e.g. leave a WeChat chat).
+     *
+     * The first BACK may still target a visible (possibly non-active) Bixby window because
+     * VoiceInteractionSession does not always report `isActive`. The second BACK is only sent when
+     * Bixby is still genuinely active, so a closing animation cannot consume it and pop the
+     * underlying app.
      */
     private suspend fun dismissBixby(): Boolean {
         if (!isBixbyForeground()) return true
         sendBack()
         delay(250)
-        if (!isBixbyForeground()) return true
+        if (!isBixbyActive()) return true
         AppLog.i(TAG, "Bixby 仍在前台，再发送一次 BACK")
-        // Re-check immediately before the second BACK as well; the window may have disappeared.
-        if (!isBixbyForeground()) return true
         sendBack()
         delay(250)
-        return !isBixbyForeground()
+        return !isBixbyActive()
     }
 
     private suspend fun sendBack() {
@@ -348,6 +351,29 @@ class BixbyVoiceTrigger(
             delay(ACTIVITY_FOREGROUND_POLL_MS)
         }
         return false
+    }
+
+    /**
+     * Strict "Bixby still owns the active window" check. Used before a second BACK so a closing
+     * animation (visible but no longer active) is never popped into the underlying app.
+     */
+    private suspend fun isBixbyActive(): Boolean {
+        val activePackage = service.activePackageName()
+        if (activePackage?.let { it in BixbyTriggerDetector.BIXBY_PACKAGES } == true) return true
+        return withContext(Dispatchers.Main.immediate) {
+            runCatching {
+                service.windows.any { window ->
+                    if (!window.isActive) return@any false
+                    val root = runCatching { window.root }.getOrNull() ?: return@any false
+                    try {
+                        root.packageName?.toString()
+                            ?.let { it in BixbyTriggerDetector.BIXBY_PACKAGES } == true
+                    } finally {
+                        runCatching { root.recycle() }
+                    }
+                }
+            }.getOrDefault(false)
+        }
     }
 
     /**

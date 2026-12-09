@@ -617,6 +617,8 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
 
             else -> row.visibility = View.GONE
         }
+        row.requestLayout()
+        panelView?.requestLayout()
     }
 
     private fun addTaskButton(

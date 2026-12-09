@@ -73,7 +73,11 @@ object UiTreePruner {
     private const val MAX_MERGE_DEPTH = 3
     private const val MAX_MERGED_TEXTS = 24
 
-    fun prune(service: AccessibilityService, maxNodes: Int = 60): ScreenSnapshot? {
+    fun prune(
+        service: AccessibilityService,
+        maxNodes: Int = 60,
+        allowSelf: Boolean = true,
+    ): ScreenSnapshot? {
         val limit = maxNodes.coerceAtLeast(1)
         val metrics = service.resources.displayMetrics
         val width = metrics.widthPixels
@@ -154,8 +158,10 @@ object UiTreePruner {
                 }
             }
 
-            if (root == null) {
-                // No other app window: allow capturing AI Phone itself (settings/debug).
+            if (root == null && allowSelf) {
+                // No other app window: allow the debug/overlay capture to read AI Phone itself
+                // (settings/debug). The execution loop passes allowSelf=false so it can never
+                // tap or type into the app's own configuration.
                 root = runCatching { service.rootInActiveWindow }.getOrNull()
                 val fallbackPackage = root?.let {
                     runCatching { it.packageName?.toString() }.getOrNull()

@@ -252,11 +252,29 @@ class AgentStateMachine(
                     continue
                 }
 
-                val snapshot = service.captureSnapshot(SNAPSHOT_NODES)
+                if (service.isOwnAppForeground()) {
+                    finishError(
+                        "当前前台是 AI Phone 自己（设置页），已停止以避免修改配置。" +
+                            "请先打开目标 App 或回到桌面后再运行。",
+                    )
+                    return
+                }
+
+                val snapshot = service.captureSnapshot(SNAPSHOT_NODES, allowSelf = false)
                 if (snapshot == null || snapshot.nodes.isEmpty()) {
                     finishError(
                         "无法读取当前界面（空树）。请确认目标 App 在前台，" +
                             "必要时关闭高级保护、启用微信兼容或 Shizuku 增强。",
+                    )
+                    return
+                }
+                if (snapshot.packageName == service.packageName) {
+                    // The debug capture path deliberately allows reading AI Phone's own settings,
+                    // but the execution loop must never tap/type into them (it could overwrite the
+                    // API config). Require the user to leave the settings screen first.
+                    finishError(
+                        "当前前台是 AI Phone 自己（设置页），已停止以避免修改配置。" +
+                            "请先打开目标 App 或回到桌面后再运行。",
                     )
                     return
                 }
@@ -314,7 +332,10 @@ class AgentStateMachine(
                         )
                         if (retried) {
                             delay(UI_RECHECK_MS)
-                            val retrySnapshot = service.captureSnapshot(SNAPSHOT_NODES)
+                            val retrySnapshot = service.captureSnapshot(
+                                SNAPSHOT_NODES,
+                                allowSelf = false,
+                            )
                             val retryTree = retrySnapshot
                                 ?.takeIf { it.nodes.isNotEmpty() }
                                 ?.formatForPrompt()
@@ -467,6 +488,10 @@ class AgentStateMachine(
 
                 val executed = try {
                     service.overlay?.setActionPassthrough(true)
+                    // Window flag changes reach SurfaceFlinger asynchronously; without this short
+                    // settle the gesture can still land on the touchable task panel and open
+                    // settings instead of the target app.
+                    delay(OVERLAY_PASSTHROUGH_SETTLE_MS)
                     executor.execute(parsed, snapshot)
                 } finally {
                     service.overlay?.setActionPassthrough(false)
@@ -705,6 +730,7 @@ class AgentStateMachine(
         private const val STUCK_THRESHOLD = 2
         private const val STUCK_PAUSE_THRESHOLD = 3
         private const val UI_RECHECK_MS = 700L
+        private const val OVERLAY_PASSTHROUGH_SETTLE_MS = 150L
         private const val RETRY_DELAY_MS = 300L
         private const val HISTORY_TEXT_LIMIT = 40
         private const val MAX_ERROR_PREVIEW = 120

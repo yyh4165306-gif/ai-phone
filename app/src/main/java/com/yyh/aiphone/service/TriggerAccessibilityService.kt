@@ -157,6 +157,25 @@ class TriggerAccessibilityService : AccessibilityService() {
         get() = instance === this
 
     /**
+     * True when AI Phone's own application window is the active window. The accessibility overlay
+     * itself is not an application window, so it does not count. The agent uses this to refuse to
+     * run while the settings screen is foreground, which prevents it from editing its own config.
+     */
+    suspend fun isOwnAppForeground(): Boolean = withContext(Dispatchers.Main.immediate) {
+        val activeApp = runCatching {
+            windows.firstOrNull { window ->
+                window.type == AccessibilityWindowInfo.TYPE_APPLICATION && window.isActive
+            }
+        }.getOrNull() ?: return@withContext false
+        val root = runCatching { activeApp.root }.getOrNull() ?: return@withContext false
+        try {
+            root.packageName?.toString() == packageName
+        } finally {
+            runCatching { root.recycle() }
+        }
+    }
+
+    /**
      * Switches to RUNNING: all packages/windows become readable. Must be called on the main thread.
      * Idempotent when already RUNNING.
      */
@@ -212,7 +231,7 @@ class TriggerAccessibilityService : AccessibilityService() {
      * On-demand tree read. If called while IDLE (debug button), temporarily widens access, reads the
      * tree, then immediately restores IDLE. Never called from onAccessibilityEvent.
      */
-    suspend fun captureSnapshot(maxNodes: Int = 60): ScreenSnapshot? {
+    suspend fun captureSnapshot(maxNodes: Int = 60, allowSelf: Boolean = true): ScreenSnapshot? {
         val wasRunning = _state.value.mode == RunMode.RUNNING
         var switchedToRunning = false
         var snapshot: ScreenSnapshot? = null
@@ -229,7 +248,7 @@ class TriggerAccessibilityService : AccessibilityService() {
             }
             snapshot = withContext(Dispatchers.Default) {
                 try {
-                    UiTreePruner.prune(this@TriggerAccessibilityService, maxNodes)
+                    UiTreePruner.prune(this@TriggerAccessibilityService, maxNodes, allowSelf)
                 } catch (error: Exception) {
                     AppLog.w(TAG, "读取无障碍树失败: ${error.message}")
                     null
@@ -243,7 +262,7 @@ class TriggerAccessibilityService : AccessibilityService() {
                 delay(250)
                 snapshot = withContext(Dispatchers.Default) {
                     runCatching {
-                        UiTreePruner.prune(this@TriggerAccessibilityService, maxNodes)
+                        UiTreePruner.prune(this@TriggerAccessibilityService, maxNodes, allowSelf)
                     }.getOrNull()
                 }
             }

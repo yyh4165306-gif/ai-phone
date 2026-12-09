@@ -29,20 +29,33 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 class AccessibilityActionExecutor(private val service: TriggerAccessibilityService) {
 
-    suspend fun execute(action: AgentAction, snapshot: ScreenSnapshot): Boolean = when (action) {
-        is AgentAction.Tap -> tapNode(action, snapshot)
-        is AgentAction.TapXy -> tapNormalized(action.xNorm, action.yNorm, snapshot)
-        is AgentAction.Input -> input(action, snapshot)
-        is AgentAction.Swipe -> swipe(action, snapshot)
-        AgentAction.Back -> globalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-        AgentAction.Home -> globalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-        is AgentAction.OpenApp -> openApp(action.pkg)
-        is AgentAction.Wait -> {
-            delay(action.ms.coerceIn(MIN_WAIT_MS, MAX_WAIT_MS).toLong())
-            true
+    suspend fun execute(action: AgentAction, snapshot: ScreenSnapshot): Boolean {
+        // A tap/input is only valid while the app that produced the snapshot is still foreground.
+        // Otherwise a window transition (or an overlay) could make us interact with a different app,
+        // e.g. typing a WeChat message into AI Phone's own Base URL field.
+        val needsForeground = action is AgentAction.Tap ||
+            action is AgentAction.TapXy ||
+            action is AgentAction.Input ||
+            action is AgentAction.Swipe
+        if (needsForeground && !activePackageMatches(snapshot.packageName)) {
+            AppLog.w(TAG, "动作取消：前台已不是 ${snapshot.packageName}")
+            return false
         }
+        return when (action) {
+            is AgentAction.Tap -> tapNode(action, snapshot)
+            is AgentAction.TapXy -> tapNormalized(action.xNorm, action.yNorm, snapshot)
+            is AgentAction.Input -> input(action, snapshot)
+            is AgentAction.Swipe -> swipe(action, snapshot)
+            AgentAction.Back -> globalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+            AgentAction.Home -> globalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+            is AgentAction.OpenApp -> openApp(action.pkg)
+            is AgentAction.Wait -> {
+                delay(action.ms.coerceIn(MIN_WAIT_MS, MAX_WAIT_MS).toLong())
+                true
+            }
 
-        is AgentAction.AskHuman, is AgentAction.Done -> true
+            is AgentAction.AskHuman, is AgentAction.Done -> true
+        }
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -55,6 +68,7 @@ class AccessibilityActionExecutor(private val service: TriggerAccessibilityServi
             AppLog.w(TAG, "点击失败：界面树里没有 id=$id")
             return false
         }
+        AppLog.i(TAG, "点击 id=$id «${node.text.take(24)}» @(${node.centerX},${node.centerY})")
         if (!tapPixels(node.centerX, node.centerY)) return false
         delay(TAP_SETTLE_MS)
         return true
@@ -138,6 +152,11 @@ class AccessibilityActionExecutor(private val service: TriggerAccessibilityServi
         }
         val preferredPoint = target?.let { it.centerX to it.centerY }
         if (target != null) {
+            AppLog.i(
+                TAG,
+                "输入 id=${action.id} «${target.text.take(24)}» " +
+                    "@(${target.centerX},${target.centerY}) len=${action.text.length}",
+            )
             if (!tapPixels(target.centerX, target.centerY)) return false
             delay(INPUT_FOCUS_DELAY_MS)
         }
@@ -150,6 +169,14 @@ class AccessibilityActionExecutor(private val service: TriggerAccessibilityServi
             return false
         }
         try {
+            val rootPackage = runCatching { root.packageName?.toString() }.getOrNull()
+            if (snapshot.packageName != null && rootPackage != snapshot.packageName) {
+                AppLog.w(
+                    TAG,
+                    "输入取消：前台已从 ${snapshot.packageName} 变为 $rootPackage",
+                )
+                return false
+            }
             val editable = findEditable(root, preferredPoint)
             if (editable == null) {
                 AppLog.w(TAG, "输入失败：找不到可编辑节点")
@@ -262,35 +289,54 @@ class AccessibilityActionExecutor(private val service: TriggerAccessibilityServi
         action: AgentAction,
         snapshot: ScreenSnapshot,
         useNodeAction: Boolean,
-    ): Boolean = when (action) {
-        is AgentAction.Tap -> {
-            val node = action.id?.let { id -> snapshot.nodes.firstOrNull { it.index == id } }
-            if (node == null) {
-                false
-            } else if (useNodeAction && performNodeClick(node)) {
-                delay(TAP_SETTLE_MS)
-                true
-            } else {
-                val tapped = tapPixels(node.centerX, node.centerY)
-                if (tapped) delay(TAP_SETTLE_MS)
-                tapped
-            }
+    ): Boolean {
+        val needsForeground = action is AgentAction.Tap ||
+            action is AgentAction.TapXy ||
+            action is AgentAction.Swipe
+        if (needsForeground && !activePackageMatches(snapshot.packageName)) {
+            AppLog.w(TAG, "重试取消：前台已不是 ${snapshot.packageName}")
+            return false
         }
+        return when (action) {
+            is AgentAction.Tap -> {
+                val node = action.id?.let { id -> snapshot.nodes.firstOrNull { it.index == id } }
+                if (node == null) {
+                    false
+                } else if (useNodeAction &&
+                    performNodeClick(node, snapshot.packageName)
+                ) {
+                    delay(TAP_SETTLE_MS)
+                    true
+                } else {
+                    val tapped = tapPixels(node.centerX, node.centerY)
+                    if (tapped) delay(TAP_SETTLE_MS)
+                    tapped
+                }
+            }
 
-        is AgentAction.TapXy -> tapNormalized(action.xNorm, action.yNorm, snapshot)
-        is AgentAction.Swipe -> swipe(action, snapshot)
-        is AgentAction.OpenApp -> openApp(action.pkg)
-        AgentAction.Back -> globalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-        AgentAction.Home -> globalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-        else -> false
+            is AgentAction.TapXy -> tapNormalized(action.xNorm, action.yNorm, snapshot)
+            is AgentAction.Swipe -> swipe(action, snapshot)
+            is AgentAction.OpenApp -> openApp(action.pkg)
+            AgentAction.Back -> globalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+            AgentAction.Home -> globalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+            else -> false
+        }
     }
 
     /** Re-reads the live window and invokes ACTION_CLICK on the matching clickable node. */
-    private suspend fun performNodeClick(target: UiNode): Boolean {
+    private suspend fun performNodeClick(
+        target: UiNode,
+        expectedPackage: String?,
+    ): Boolean {
         val root = withContext(Dispatchers.Main.immediate) {
             runCatching { service.rootInActiveWindow }.getOrNull()
         } ?: return false
         try {
+            val rootPackage = runCatching { root.packageName?.toString() }.getOrNull()
+            if (expectedPackage != null && rootPackage != expectedPackage) {
+                AppLog.w(TAG, "节点点击取消：前台已从 $expectedPackage 变为 $rootPackage")
+                return false
+            }
             val node = findClickableNode(root, target) ?: return false
             return try {
                 withContext(Dispatchers.Main.immediate) {
@@ -444,6 +490,12 @@ class AccessibilityActionExecutor(private val service: TriggerAccessibilityServi
         } finally {
             recycle(root)
         }
+    }
+
+    /** True when the live foreground window still belongs to the snapshot's app. */
+    private suspend fun activePackageMatches(expected: String?): Boolean {
+        if (expected == null) return true
+        return currentPackage() == expected
     }
 
     /**

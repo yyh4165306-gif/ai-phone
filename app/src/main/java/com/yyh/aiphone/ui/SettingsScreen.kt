@@ -1,8 +1,14 @@
 package com.yyh.aiphone.ui
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +36,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -64,10 +71,13 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yyh.aiphone.BuildConfig
 import com.yyh.aiphone.agent.AgentStatus
+import com.yyh.aiphone.asr.AsrModelCatalog
+import com.yyh.aiphone.asr.AsrModelPhase
 import com.yyh.aiphone.data.AppSettings
 import com.yyh.aiphone.debug.AppLog
 import com.yyh.aiphone.service.RunMode
 import com.yyh.aiphone.service.ShizukuStatus
+import com.yyh.aiphone.service.TriggerAccessibilityService
 import com.yyh.aiphone.service.WechatCompatStatus
 import kotlinx.coroutines.launch
 
@@ -96,6 +106,10 @@ fun SettingsScreen(
     val repairMessage by viewModel.repairMessage.collectAsStateWithLifecycle()
     val agentState by viewModel.agentState.collectAsStateWithLifecycle()
     val triggerToken by viewModel.triggerToken.collectAsStateWithLifecycle()
+    val asrStatus by viewModel.asrStatus.collectAsStateWithLifecycle()
+    val asrPermissionGranted by viewModel.asrPermissionGranted.collectAsStateWithLifecycle()
+    val voiceTestText by viewModel.voiceTestText.collectAsStateWithLifecycle()
+    val voiceTestError by viewModel.voiceTestError.collectAsStateWithLifecycle()
 
     val scope = rememberCoroutineScope()
     val clipboard = remember(context) {
@@ -109,6 +123,14 @@ fun SettingsScreen(
     var showApiKey by rememberSaveable { mutableStateOf(false) }
     var fieldsInitialized by rememberSaveable { mutableStateOf(false) }
     var apiFieldsTouched by rememberSaveable { mutableStateOf(false) }
+    var asrPermissionDeniedOnce by rememberSaveable { mutableStateOf(false) }
+
+    val asrPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        viewModel.refreshAsrPermission()
+        if (!granted) asrPermissionDeniedOnce = true
+    }
 
     LaunchedEffect(settingsLoaded, settings) {
         if (settingsLoaded && !fieldsInitialized && !apiFieldsTouched) {
@@ -120,6 +142,16 @@ fun SettingsScreen(
         }
     }
 
+    // Fill the manual-test box with the latest on-device recognition result. Consuming the value
+    // (setting it to "") lets the same phrase trigger the effect again next time.
+    LaunchedEffect(voiceTestText) {
+        val recognized = voiceTestText
+        if (recognized.isBlank()) return@LaunchedEffect
+        lastPrompt = recognized
+        viewModel.onManualPromptChanged(recognized)
+        viewModel.consumeVoiceTestText()
+    }
+
     // Never let a restored TextField keep focus/IME after returning to this screen: it swallows
     // scroll gestures and can leave the keyboard open over the settings page.
     LaunchedEffect(Unit) {
@@ -129,6 +161,7 @@ fun SettingsScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         focusManager.clearFocus(force = true)
         viewModel.refreshSystemStatus()
+        viewModel.refreshAsrPermission()
     }
 
     LaunchedEffect(repairMessage) {
@@ -283,6 +316,189 @@ fun SettingsScreen(
                         text = "视觉兜底需要模型支持图片输入（deepseek-flash 已实测支持）。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            SectionCard(title = "语音识别（端侧）") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .background(
+                                if (asrPermissionGranted) successColor else dangerColor,
+                                CircleShape,
+                            ),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "麦克风权限",
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        Text(
+                            text = if (asrPermissionGranted) "已授权" else "未授权",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (asrPermissionGranted) successColor else dangerColor,
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            asrPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        },
+                    ) {
+                        Text(if (asrPermissionGranted) "重新检查" else "授权麦克风")
+                    }
+                }
+                if (!asrPermissionGranted && asrPermissionDeniedOnce) {
+                    Text(
+                        text = "权限已被拒绝。若系统不再弹窗，请到应用设置手动开启「麦克风」权限。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = warningColor,
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val intent = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", context.packageName, null),
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            runCatching { context.startActivity(intent) }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("去应用设置")
+                    }
+                }
+                HorizontalDivider()
+
+                val asrPhase = asrStatus.phase
+                val asrBusy = asrPhase == AsrModelPhase.DOWNLOADING ||
+                    asrPhase == AsrModelPhase.VERIFYING ||
+                    asrPhase == AsrModelPhase.EXTRACTING
+                val asrStatusText = when (asrPhase) {
+                    AsrModelPhase.NOT_DOWNLOADED -> "未下载"
+                    AsrModelPhase.DOWNLOADING ->
+                        "下载中 ${(asrStatus.progress * 100).toInt()}%"
+                    AsrModelPhase.VERIFYING -> "校验中…"
+                    AsrModelPhase.EXTRACTING ->
+                        if (asrStatus.progress < 0.5f) {
+                            "解压中…"
+                        } else {
+                            "安装中…"
+                        }
+                    AsrModelPhase.READY ->
+                        "已就绪 · ${formatSize(asrStatus.installedBytes)}"
+                    AsrModelPhase.ERROR -> asrStatus.message ?: "出错"
+                }
+                val asrStatusColor = when (asrPhase) {
+                    AsrModelPhase.READY -> successColor
+                    AsrModelPhase.ERROR -> dangerColor
+                    AsrModelPhase.NOT_DOWNLOADED -> MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> warningColor
+                }
+                Text(
+                    text = "端侧语音模型：$asrStatusText",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = asrStatusColor,
+                )
+                if (asrBusy) {
+                    LinearProgressIndicator(
+                        progress = { asrStatus.progress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (asrPhase == AsrModelPhase.ERROR && asrStatus.message != null) {
+                    Text(
+                        text = asrStatus.message.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = dangerColor,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = viewModel::downloadAsrModel,
+                        modifier = Modifier.weight(1f),
+                        enabled = !asrBusy && asrPhase != AsrModelPhase.READY,
+                    ) {
+                        Text("下载模型（约 62MB）")
+                    }
+                    OutlinedButton(
+                        onClick = viewModel::cancelAsrDownload,
+                        modifier = Modifier.weight(1f),
+                        enabled = asrBusy,
+                    ) {
+                        Text("取消")
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = viewModel::verifyAsrModel,
+                        modifier = Modifier.weight(1f),
+                        enabled = !asrBusy &&
+                            (asrPhase == AsrModelPhase.READY ||
+                                asrStatus.installedBytes > 0L),
+                    ) {
+                        Text("重新校验")
+                    }
+                    OutlinedButton(
+                        onClick = viewModel::deleteAsrModel,
+                        modifier = Modifier.weight(1f),
+                        enabled = !asrBusy &&
+                            (asrPhase == AsrModelPhase.READY ||
+                                asrStatus.installedBytes > 0L ||
+                                asrPhase == AsrModelPhase.ERROR),
+                    ) {
+                        Text("删除")
+                    }
+                }
+                Text(
+                    text = "仅在点击「下载模型」时联网，平时不下载、不更新。压缩包约 62MB，" +
+                        "解压后约 76MB，保存在应用私有目录，可随时删除。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "来源：${AsrModelCatalog.default.displayName} · " +
+                        "k2-fsa/sherpa-onnx GitHub Releases。${AsrModelCatalog.default.license}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                HorizontalDivider()
+                if (voiceTestError != null) {
+                    Text(
+                        text = voiceTestError.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = dangerColor,
+                    )
+                }
+                OutlinedButton(
+                    onClick = viewModel::startVoiceTest,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = asrPermissionGranted && asrStatus.isReady,
+                ) {
+                    Text("语音输入测试")
+                }
+                Text(
+                    text = "点击后由语音界面播报“请说”，识别结果会填入下方手动测试输入框；" +
+                        "不会自动启动 Agent。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (!asrPermissionGranted || !asrStatus.isReady) {
+                    Text(
+                        text = "需授权麦克风并下载语音模型后才能测试。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = warningColor,
                     )
                 }
             }
@@ -524,9 +740,46 @@ fun SettingsScreen(
                 HorizontalDivider()
                 SwitchRow(
                     title = "Bixby 语音抢词",
-                    description = "仅保存开关状态，Bixby 监听将在阶段四接入。",
+                    description = "开启后唤醒 Bixby 会被接管：关闭 Bixby → 播报“请说” → " +
+                        "端侧识别 → 启动 Agent；需麦克风权限和模型就绪。",
                     checked = settings.bixbyCaptureEnabled,
                     onCheckedChange = viewModel::setBixbyCaptureEnabled,
+                )
+                if (settings.bixbyCaptureEnabled && (!asrPermissionGranted || !asrStatus.isReady)) {
+                    Text(
+                        text = "当前缺少麦克风权限或语音模型，Bixby 接管不会触发；" +
+                            "请先在上方「语音识别（端侧）」完成准备。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = warningColor,
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        val service = TriggerAccessibilityService.current()
+                        if (service == null || !service.isConnected) {
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    "无障碍服务未连接：无法模拟 Bixby 触发",
+                                )
+                            }
+                        } else {
+                            service.simulateBixbyTrigger()
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    "已请求模拟触发；通过门控后会播报“请说”并打开语音输入",
+                                )
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("模拟 Bixby 触发（调试）")
+                }
+                Text(
+                    text = "模拟不会唤醒 Bixby，也不会发送 BACK；用于在设置页测试端侧识别与 " +
+                        "Agent 启动全链路。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
 
@@ -827,7 +1080,9 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = "阶段三：执行闭环、四道安全门控、TTS 人工确认、悬浮胶囊暂停/继续与断点续传已接入；Bixby 语音抢词在阶段四。",
+                    text = "阶段三：执行闭环、四道安全门控、TTS 人工确认、悬浮胶囊暂停/继续与" +
+                        "断点续传已接入；Bixby 语音抢词与端侧语音输入链路已接入，" +
+                        "Bixby 界面类名/事件文本仍需真机校准。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -985,4 +1240,14 @@ private fun StatusRow(
             Text(actionText)
         }
     }
+}
+
+private fun formatSize(bytes: Long): String = when {
+    bytes <= 0L -> "0 MB"
+    bytes >= 1024L * 1024L * 1024L ->
+        "%.1f GB".format(bytes / (1024.0 * 1024.0 * 1024.0))
+
+    bytes >= 1024L * 1024L -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> "%.0f KB".format(bytes / 1024.0)
+    else -> "$bytes B"
 }

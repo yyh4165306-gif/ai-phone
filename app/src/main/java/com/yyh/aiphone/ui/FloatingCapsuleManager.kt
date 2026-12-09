@@ -77,6 +77,12 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
     private var panelDetail: TextView? = null
     private var panelFlow: TextView? = null
     private var taskRow: LinearLayout? = null
+    private var panelBrandTitle: TextView? = null
+    private var panelGrabButton: TextView? = null
+    private var panelScreenshotButton: TextView? = null
+    private var panelSettingsButton: TextView? = null
+    private var panelCloseButton: TextView? = null
+    private var panelHint: TextView? = null
 
     private var agentState: AgentUiState? = null
     private var agentControls: AgentControls? = null
@@ -151,6 +157,12 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         panelDetail = null
         panelFlow = null
         taskRow = null
+        panelBrandTitle = null
+        panelGrabButton = null
+        panelScreenshotButton = null
+        panelSettingsButton = null
+        panelCloseButton = null
+        panelHint = null
         agentState = null
         agentControls = null
         resultView = null
@@ -171,13 +183,14 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
     fun setStatus(state: OverlayState) {
         if (destroyed) return
         val color = bubbleColor(state.mode)
-        bubbleView?.background = oval(color)
+        bubbleView?.background = oval(bubbleFillColor(state.mode))
         panelStatusDot?.background = oval(color)
         panelStatusTitle?.text = state.title
         panelStatusTitle?.setTextColor(color)
         panelDetail?.text = state.detail
         val recent = state.steps.takeLast(MAX_PANEL_STEPS)
         panelFlow?.text = if (recent.isEmpty()) "暂无执行流程" else recent.joinToString("\n")
+        applyPanelMode()
 
         when (state.mode) {
             OverlayMode.RUNNING, OverlayMode.WAITING_HUMAN, OverlayMode.WAITING_CHOICE ->
@@ -207,6 +220,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         attachPanel()
         setStatus(OverlayStatusBus.state.value)
         renderAgentControls()
+        applyPanelMode()
         noteInteraction()
     }
 
@@ -221,6 +235,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         } else {
             candidateOverlay.hide()
         }
+        applyPanelMode()
     }
 
     fun setAgentControls(
@@ -643,7 +658,45 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         OverlayStatusBus.appendStep(step)
     }
 
+    /**
+     * True while a task owns the panel (running or waiting for the user). In that state the tool
+     * entry points are hidden so the panel only shows live progress and task controls.
+     */
+    private fun isTaskMode(): Boolean {
+        val mode = OverlayStatusBus.state.value.mode
+        if (mode == OverlayMode.RUNNING ||
+            mode == OverlayMode.WAITING_HUMAN ||
+            mode == OverlayMode.WAITING_CHOICE
+        ) {
+            return true
+        }
+        return when (agentState?.status) {
+            AgentStatus.RUNNING,
+            AgentStatus.WAITING_HUMAN,
+            AgentStatus.WAITING_CHOICE -> true
+            else -> false
+        }
+    }
+
+    /**
+     * TASK hides the tool entry points (brand title, grab/screenshot/settings/close, hint); TOOLS
+     * restores them, including after a task ends. "收起" stays visible in both modes so the panel
+     * can always be folded back to the bubble.
+     */
+    private fun applyPanelMode() {
+        val visibility = if (isTaskMode()) View.GONE else View.VISIBLE
+        panelBrandTitle?.visibility = visibility
+        panelGrabButton?.visibility = visibility
+        panelScreenshotButton?.visibility = visibility
+        panelSettingsButton?.visibility = visibility
+        panelCloseButton?.visibility = visibility
+        panelHint?.visibility = visibility
+        // Restoring the taller TOOLS layout can run past the bottom edge; re-clamp after layout.
+        clampPanelOnScreen()
+    }
+
     private fun renderAgentControls() {
+        applyPanelMode()
         val row = taskRow ?: return
         row.removeAllViews()
         val state = agentState
@@ -794,7 +847,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             contentDescription = "AI Phone 悬浮球"
-            background = oval(bubbleColor(state.mode))
+            background = oval(bubbleFillColor(state.mode))
             elevation = dpF(8f)
             isClickable = true
             isFocusable = true
@@ -891,12 +944,13 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         val root = LinearLayout(service).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(16), dp(16), dp(16))
-            background = roundedRect(cardColor(), 20)
+            background = roundedRect(panelCardColor(), 20)
             elevation = dpF(12f)
         }
 
+        val brandTitle = label("AI Phone", 18f, textColor(), bold = true)
         root.addView(
-            label("AI Phone", 18f, textColor(), bold = true),
+            brandTitle,
             fullWidthParams(bottom = dp(4)),
         )
 
@@ -986,7 +1040,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         root.addView(hint, fullWidthParams(top = dp(6)))
 
         val params = WindowManager.LayoutParams(
-            dp(320),
+            dp(PANEL_WIDTH_DP),
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             currentWindowFlags(),
@@ -1001,6 +1055,13 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         panelStatusTitle = statusTitle
         panelDetail = detail
         panelFlow = flow
+        panelBrandTitle = brandTitle
+        panelGrabButton = grab
+        panelScreenshotButton = screenshot
+        panelSettingsButton = settings
+        panelCloseButton = closeOverlay
+        panelHint = hint
+        applyPanelMode()
     }
 
     private fun attachPanel() {
@@ -1010,7 +1071,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         val params = panelParams ?: return
         val bubble = bubbleParams
         if (bubble != null) {
-            params.x = clampX(bubble.x, dp(320))
+            params.x = clampX(bubble.x, dp(PANEL_WIDTH_DP))
             params.y = clampY(bubble.y, dp(48))
         }
         runCatching { windowManager.addView(view, params) }
@@ -1261,6 +1322,16 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
 
     private fun accentColor(): Int = if (darkMode) 0xFF7986CB.toInt() else 0xFF3F51B5.toInt()
 
+    /** The task panel is slightly translucent; the result panel keeps [cardColor] opaque. */
+    private fun panelCardColor(): Int = alphaColor(cardColor(), PANEL_BG_ALPHA)
+
+    /** Bubble fill is translucent, while the "AI" label and status accents remain opaque. */
+    private fun bubbleFillColor(mode: OverlayMode): Int =
+        alphaColor(bubbleColor(mode), BUBBLE_FILL_ALPHA)
+
+    private fun alphaColor(color: Int, alpha: Int): Int =
+        (color and 0x00FFFFFF) or (alpha shl 24)
+
     private fun cardColor(): Int = if (darkMode) 0xFF1E1E1E.toInt() else 0xFFFFFFFF.toInt()
 
     private fun textColor(): Int = if (darkMode) 0xFFE6E1E5.toInt() else 0xFF1C1B1F.toInt()
@@ -1345,7 +1416,10 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         const val PREFS_NAME = "overlay_prefs"
         const val KEY_BUBBLE_X = "bubble_x"
         const val KEY_BUBBLE_Y = "bubble_y"
-        const val MAX_PANEL_STEPS = 6
+        const val MAX_PANEL_STEPS = 3
+        const val PANEL_WIDTH_DP = 300
+        const val PANEL_BG_ALPHA = 0xE6
+        const val BUBBLE_FILL_ALPHA = 0xCC
         const val CANDIDATE_LABEL_MAX_LENGTH = 16
         const val CANDIDATE_LABEL_MAX_LINES = 3
         const val AUTO_HIDE_MS = 120_000L

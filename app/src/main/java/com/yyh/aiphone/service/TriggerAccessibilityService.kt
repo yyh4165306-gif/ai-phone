@@ -15,6 +15,7 @@ import com.yyh.aiphone.agent.UiautomatorTreeParser
 import com.yyh.aiphone.agent.UiTreePruner
 import com.yyh.aiphone.data.SettingsRepository
 import com.yyh.aiphone.debug.AppLog
+import com.yyh.aiphone.trigger.BixbyVoiceTrigger
 import com.yyh.aiphone.ui.FloatingCapsuleManager
 import com.yyh.aiphone.ui.OverlayMode
 import com.yyh.aiphone.ui.OverlayStatusBus
@@ -56,6 +57,7 @@ class TriggerAccessibilityService : AccessibilityService() {
 
     private var serviceScope: CoroutineScope? = null
     private var overlayManager: FloatingCapsuleManager? = null
+    private var bixbyTrigger: BixbyVoiceTrigger? = null
     @Volatile
     private var agentMachine: AgentStateMachine? = null
     @Volatile
@@ -122,6 +124,17 @@ class TriggerAccessibilityService : AccessibilityService() {
                         "IDLE 事件来自 $packageName (type=${AccessibilityEvent.eventTypeToString(event.eventType)})",
                     )
                 }
+                val texts = buildList<CharSequence?> {
+                    event.text?.let { addAll(it) }
+                    event.contentDescription?.let { add(it) }
+                }
+                // Async hand-off: the detector/gates/Activity must never block this callback.
+                bixbyTrigger?.onBixbyEvent(
+                    packageName = packageName,
+                    className = event.className?.toString(),
+                    eventType = event.eventType,
+                    texts = texts,
+                )
             }
 
             RunMode.RUNNING -> {
@@ -365,6 +378,17 @@ class TriggerAccessibilityService : AccessibilityService() {
     /** Forwards a numbered manual choice from the panel, badge or (future) voice command. */
     fun chooseCandidate(number: Int) {
         agentMachine?.choose(number)
+    }
+
+    /**
+     * Settings/ADB debug entry: runs the voice capture chain without Bixby detection or BACK.
+     * Real trigger gates (switch, idle, agent, screen, call, model, permission) still apply.
+     */
+    fun simulateBixbyTrigger() {
+        val trigger = bixbyTrigger
+        if (trigger == null || !trigger.simulate()) {
+            AppLog.w(TAG, "无法模拟 Bixby 触发：语音触发器未创建")
+        }
     }
 
     /**
@@ -612,10 +636,14 @@ class TriggerAccessibilityService : AccessibilityService() {
      */
     private fun startOverlay() {
         serviceScope?.cancel()
+        bixbyTrigger?.destroy()
+        bixbyTrigger = null
         overlayManager?.destroy()
         overlayManager = null
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         serviceScope = scope
+        val trigger = BixbyVoiceTrigger(this, scope)
+        bixbyTrigger = trigger
         val manager = FloatingCapsuleManager(this)
         manager.setAgentControls(
             onPause = { pauseAgent() },
@@ -650,6 +678,8 @@ class TriggerAccessibilityService : AccessibilityService() {
         agentMachine?.destroy()
         agentMachine = null
         _agentState.value = AgentUiState()
+        bixbyTrigger?.destroy()
+        bixbyTrigger = null
         overlayManager?.destroy()
         overlayManager = null
         serviceScope?.cancel()

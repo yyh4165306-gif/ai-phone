@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Short vibration alongside the TTS confirmation prompt. -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- On-device voice capture; requested at runtime by AsrCaptureActivity. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- API 36+ only; ignored by older systems. Read reflectively in AdvancedProtectionHelper. -->
     <uses-permission android:name="android.permission.QUERY_ADVANCED_PROTECTION_MODE" />
     <!-- Development permission, granted once via adb or Shizuku; used only for temporary SST. -->
@@ -47,6 +49,17 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Transparent voice capture card. Launched in its own task by the trigger layer. -->
+        <activity
+            android:name=".asr.AsrCaptureActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity="com.yyh.aiphone.asr"
+            android:theme="@style/Theme.AiPhone.Voice"
+            android:windowSoftInputMode="adjustResize" />
 
         <!-- Minimal stand-by accessibility shell. IDLE only listens to Bixby packages. -->
         <service

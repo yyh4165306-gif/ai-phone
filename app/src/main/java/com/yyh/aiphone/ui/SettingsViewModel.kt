@@ -1,15 +1,24 @@
 package com.yyh.aiphone.ui
 
+import android.Manifest
 import android.app.Application
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.yyh.aiphone.AiPhoneApp
 import com.yyh.aiphone.agent.AgentUiState
 import com.yyh.aiphone.agent.ApiConfig
 import com.yyh.aiphone.agent.ConnectionTestResult
 import com.yyh.aiphone.agent.OpenAiClient
+import com.yyh.aiphone.asr.AsrCaptureActivity
+import com.yyh.aiphone.asr.AsrModelPhase
+import com.yyh.aiphone.asr.AsrModelStatus
+import com.yyh.aiphone.asr.VoiceResult
+import com.yyh.aiphone.asr.VoiceSource
+import com.yyh.aiphone.asr.VoiceTriggerBus
 import com.yyh.aiphone.data.AppSettings
 import com.yyh.aiphone.data.SettingsRepository
 import com.yyh.aiphone.debug.AppLog
@@ -70,8 +79,23 @@ sealed interface ScreenshotUiState {
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
+    private val app = application as AiPhoneApp
     private val repository = SettingsRepository(appContext)
     private val client = OpenAiClient(logger = { message -> AppLog.d("OpenAiClient", message) })
+
+    /** App-scoped on-device ASR install state. Downloading only happens on explicit user action. */
+    val asrStatus: StateFlow<AsrModelStatus> = app.asrModelManager.status
+
+    private val _asrPermissionGranted = MutableStateFlow(hasAudioPermission())
+    val asrPermissionGranted: StateFlow<Boolean> = _asrPermissionGranted.asStateFlow()
+
+    private val _voiceTestText = MutableStateFlow("")
+    val voiceTestText: StateFlow<String> = _voiceTestText.asStateFlow()
+
+    private val _voiceTestError = MutableStateFlow<String?>(null)
+    val voiceTestError: StateFlow<String?> = _voiceTestError.asStateFlow()
+
+    private var pendingVoiceTestRequestId: String? = null
 
     private val _settings = MutableStateFlow(AppSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
@@ -142,6 +166,28 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             runCatching { repository.ensureTriggerToken() }
                 .onFailure { AppLog.w("Trigger", "生成触发 token 失败: ${it.message}") }
         }
+        viewModelScope.launch {
+            VoiceTriggerBus.lastResult.collect { result ->
+                val pending = pendingVoiceTestRequestId ?: return@collect
+                val voiceResult = result ?: return@collect
+                if (voiceResult.requestId != pending) return@collect
+                pendingVoiceTestRequestId = null
+                when (voiceResult) {
+                    is VoiceResult.Execute -> {
+                        _voiceTestError.value = null
+                        _voiceTestText.value = voiceResult.text
+                    }
+
+                    is VoiceResult.Cancelled -> {
+                        _voiceTestError.value = "语音输入已取消"
+                    }
+
+                    is VoiceResult.Error -> {
+                        _voiceTestError.value = voiceResult.error.message
+                    }
+                }
+            }
+        }
         refreshSystemStatus()
     }
 
@@ -150,9 +196,94 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         _accessibilityEnabled.value = AccessibilityStatus.isEnabled(appContext)
         _advancedProtection.value = AdvancedProtectionHelper.isEnabled(appContext)
         _wechatCompatStatus.value = SelectToSpeakController.status(appContext)
+        refreshAsrPermission()
         viewModelScope.launch(Dispatchers.IO) {
+            runCatching { app.asrModelManager.refresh() }
+                .onFailure { AppLog.w("AsrModel", "刷新语音模型状态失败: ${it.message}") }
             _crashLogCount.value = CrashHandler.listCrashLogs(appContext).size
         }
+    }
+
+    fun refreshAsrPermission() {
+        _asrPermissionGranted.value = hasAudioPermission()
+    }
+
+    private fun hasAudioPermission(): Boolean =
+        appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+
+    fun downloadAsrModel() {
+        val phase = app.asrModelManager.status.value.phase
+        if (phase == AsrModelPhase.DOWNLOADING ||
+            phase == AsrModelPhase.VERIFYING ||
+            phase == AsrModelPhase.EXTRACTING
+        ) {
+            return
+        }
+        viewModelScope.launch {
+            try {
+                app.asrModelManager.download()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                AppLog.e("AsrModel", "下载语音模型失败: ${error.message}", error)
+            }
+        }
+    }
+
+    fun cancelAsrDownload() {
+        app.asrModelManager.cancel()
+    }
+
+    fun deleteAsrModel() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { app.asrModelManager.delete() }
+                .onFailure { AppLog.e("AsrModel", "删除语音模型失败: ${it.message}", it) }
+        }
+    }
+
+    fun verifyAsrModel() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { app.asrModelManager.verify() }
+                .onFailure { AppLog.e("AsrModel", "校验语音模型失败: ${it.message}", it) }
+        }
+    }
+
+    /**
+     * Opens [AsrCaptureActivity] exactly like the Bixby path does, but with the MANUAL source.
+     * The recognized text is delivered through [voiceTestText]; no agent is started.
+     */
+    fun startVoiceTest() {
+        refreshAsrPermission()
+        if (!_asrPermissionGranted.value) {
+            _voiceTestError.value = "需要麦克风权限，请先授权"
+            return
+        }
+        app.asrModelManager.refresh()
+        if (!app.asrModelManager.isReady()) {
+            _voiceTestError.value = "语音模型未就绪，请先下载模型"
+            return
+        }
+        if (pendingVoiceTestRequestId != null) {
+            _voiceTestError.value = "语音输入正在进行"
+            return
+        }
+
+        _voiceTestError.value = null
+        val requestId = VoiceTriggerBus.newRequest(VoiceSource.MANUAL)
+        pendingVoiceTestRequestId = requestId
+        runCatching {
+            AsrCaptureActivity.start(appContext, requestId, VoiceSource.MANUAL)
+        }.onFailure { error ->
+            AppLog.w("AsrCapture", "启动语音测试失败: ${error.message}")
+            pendingVoiceTestRequestId = null
+            VoiceTriggerBus.cancelRequest(requestId)
+            _voiceTestError.value = "无法启动语音输入：${error.message ?: "未知错误"}"
+        }
+    }
+
+    fun consumeVoiceTestText() {
+        _voiceTestText.value = ""
     }
 
     fun scheduleApiConfigSave(baseUrl: String, apiKey: String, model: String) {

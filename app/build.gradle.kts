@@ -20,6 +20,8 @@ android {
         versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 1
         versionName = (project.findProperty("appVersionName") as String?) ?: "0.1.0"
         vectorDrawables { useSupportLibrary = true }
+        // Target device is Galaxy S23 Ultra; the sherpa-onnx AAR ships every ABI and is large.
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     signingConfigs {
@@ -93,6 +95,10 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    // On-device streaming ASR. The AAR bundles onnxruntime; do not add it separately.
+    implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v2.0.3@aar")
+    implementation("org.apache.commons:commons-compress:1.28.0")
 
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")

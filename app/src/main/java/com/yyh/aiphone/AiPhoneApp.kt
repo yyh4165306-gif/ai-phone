@@ -2,12 +2,17 @@ package com.yyh.aiphone
 
 import android.app.Application
 import android.os.Build
+import com.yyh.aiphone.asr.AsrModelManager
 import com.yyh.aiphone.debug.AppLog
 import com.yyh.aiphone.debug.CrashHandler
 import com.yyh.aiphone.service.ShizukuHelper
 import com.yyh.aiphone.service.ShizukuManager
 
 class AiPhoneApp : Application() {
+
+    /** App-scoped ASR model state shared by the capture activity and future services. */
+    lateinit var asrModelManager: AsrModelManager
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -16,6 +21,10 @@ class AiPhoneApp : Application() {
         runCatching { ShizukuManager.init(this) }
             .onFailure { AppLog.w("App", "Shizuku 初始化失败: ${it.message}") }
         ShizukuHelper.init(this)
+
+        asrModelManager = AsrModelManager(this)
+        runCatching { asrModelManager.refresh() }
+            .onFailure { AppLog.w("App", "ASR 模型状态刷新失败: ${it.message}") }
 
         AppLog.i(
             "App",

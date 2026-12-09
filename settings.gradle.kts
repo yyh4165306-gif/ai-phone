@@ -17,6 +17,8 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // sherpa-onnx Android AAR is published through JitPack.
+        maven("https://jitpack.io")
     }
 }
 

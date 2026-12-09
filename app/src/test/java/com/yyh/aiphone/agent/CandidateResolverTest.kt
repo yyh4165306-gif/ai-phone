@@ -64,20 +64,48 @@ class CandidateResolverTest {
     }
 
     @Test
-    fun `relocate falls back to nearest containing text`() {
+    fun `relocate never uses substring matching for a different name`() {
         val old = CandidateResolver.build(
             listOf(3),
             snapshot(node(3, "张三", left = 100, top = 100)),
         ).single()
         val current = snapshot(
-            node(1, "张三丰", left = 800, top = 800),
+            node(1, "张三丰", left = 100, top = 100),
             node(2, "张三（好友）", left = 110, top = 100),
+        )
+
+        assertNull(CandidateResolver.relocate(old, current))
+    }
+
+    @Test
+    fun `relocate follows the nearest same-name node even when its index is reused elsewhere`() {
+        val old = CandidateResolver.build(
+            listOf(7),
+            snapshot(node(7, "张三", left = 10, top = 55)),
+        ).single()
+        val current = snapshot(
+            // The old index 7 now belongs to another "张三" far away; index 2 is the original.
+            node(7, "张三", left = 800, top = 800),
+            node(2, "张三", left = 20, top = 55),
         )
 
         val relocated = CandidateResolver.relocate(old, current)
 
         assertNotNull(relocated)
         assertEquals(2, relocated?.index)
+    }
+
+    @Test
+    fun `relocate rejects an exact match that moved too far away`() {
+        val old = CandidateResolver.build(
+            listOf(3),
+            snapshot(node(3, "张三", left = 100, top = 100)),
+        ).single()
+        val current = snapshot(
+            node(2, "张三", left = 900, top = 900),
+        )
+
+        assertNull(CandidateResolver.relocate(old, current))
     }
 
     @Test
@@ -115,7 +143,7 @@ class CandidateResolverTest {
         ).single()
         val current = snapshot(
             node(3, "张三丰", left = 100, top = 100),
-            node(7, "张三", left = 900, top = 900),
+            node(7, "张三", left = 220, top = 100),
         )
 
         val relocated = CandidateResolver.relocate(old, current)

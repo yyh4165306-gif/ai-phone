@@ -23,12 +23,14 @@ data class AgentCandidate(
 
 /**
  * Builds candidates from a model `choose` action and relocates the user's choice after the page is
- * re-captured. Relocation never guesses: if neither the node id/text nor a contained text can be
- * found, the caller asks the human to tap manually instead of tapping blindly.
+ * re-captured. Relocation never guesses: only an exact text match is accepted, the nearest old
+ * centre wins, and a reused node index is only a tie-breaker. Missing or ambiguous targets return
+ * null so the caller asks the human to tap manually.
  */
 object CandidateResolver {
 
     const val MAX_CANDIDATES = 4
+    internal const val MAX_RELOCATE_DISTANCE_PX = 480
 
     fun build(ids: List<Int>, snapshot: ScreenSnapshot): List<AgentCandidate> {
         val seen = HashSet<Int>()
@@ -62,36 +64,35 @@ object CandidateResolver {
     }
 
     /**
-     * Resolution order: same id and same text, then exact text closest to the old centre, then a
-     * node whose text contains the old text closest to the old centre.
+     * Exact text only. Among same-text nodes the one closest to the old centre wins; a matching
+     * node index is only a tie-breaker. A large displacement or a blank text is rejected instead of
+     * guessing, because a rebuilt tree can reuse an index for a different person.
      */
     fun relocate(candidate: AgentCandidate, snapshot: ScreenSnapshot): UiNode? {
-        snapshot.nodes.firstOrNull { node ->
-            node.enabled && node.index == candidate.nodeId && node.text == candidate.text
-        }?.let { return it }
-        if (candidate.text.isBlank()) return null
+        val targetText = candidate.text.trim()
+        if (targetText.isEmpty()) return null
 
-        closest(
-            snapshot.nodes.filter { node ->
-                node.enabled && node.text == candidate.text
-            },
-            candidate,
-        )?.let { return it }
-        return closest(
-            snapshot.nodes.filter { node ->
-                node.enabled && node.text.contains(candidate.text)
-            },
-            candidate,
-        )
+        val closest = snapshot.nodes
+            .asSequence()
+            .filter { node -> node.enabled && node.text.trim() == targetText }
+            .minWithOrNull(
+                compareBy<UiNode> { node -> distanceSq(node, candidate) }
+                    .thenBy { node -> if (node.index == candidate.nodeId) 0 else 1 },
+            )
+            ?: return null
+
+        if (distanceSq(closest, candidate) >
+            MAX_RELOCATE_DISTANCE_PX.toLong() * MAX_RELOCATE_DISTANCE_PX
+        ) {
+            return null
+        }
+        return closest
     }
 
-    private fun closest(nodes: List<UiNode>, candidate: AgentCandidate): UiNode? {
-        if (nodes.isEmpty()) return null
-        return nodes.minByOrNull { node ->
-            val dx = (node.centerX - candidate.centerX).toLong()
-            val dy = (node.centerY - candidate.centerY).toLong()
-            dx * dx + dy * dy
-        }
+    private fun distanceSq(node: UiNode, candidate: AgentCandidate): Long {
+        val dx = (node.centerX - candidate.centerX).toLong()
+        val dy = (node.centerY - candidate.centerY).toLong()
+        return dx * dx + dy * dy
     }
 
     private fun candidateLabel(node: UiNode): String {

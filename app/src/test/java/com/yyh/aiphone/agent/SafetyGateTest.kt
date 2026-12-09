@@ -241,11 +241,79 @@ class SafetyGateTest {
         assertEquals(GateResult.Allow, normal)
     }
 
+    @Test
+    fun `vision tap xy just outside a high risk node still associates the label`() {
+        val riskNode = node(
+            1,
+            "提交订单",
+            left = 0,
+            top = 0,
+            right = 200,
+            bottom = 100,
+        )
+        val result = SafetyGate.check(
+            AgentAction.TapXy(norm(205, screenWidth), norm(50, screenHeight)),
+            snapshot(riskNode, source = "vision"),
+            "打开微信",
+        )
+        assertTrue(result is GateResult.Pause)
+        assertTrue((result as GateResult.Pause).reason.contains("提交订单"))
+    }
+
+    @Test
+    fun `vision tap xy with no nearby label pauses instead of allowing`() {
+        val result = SafetyGate.check(
+            AgentAction.TapXy(500, 500),
+            snapshot(source = "vision"),
+            "打开微信",
+        )
+        assertEquals(
+            GateResult.Pause("视觉兜底无法确认点击目标，请人工确认"),
+            result,
+        )
+    }
+
+    @Test
+    fun `normal vision tap xy outside the synthetic rect still allows a low risk target`() {
+        val normalNode = node(
+            1,
+            "张三",
+            left = 0,
+            top = 0,
+            right = 200,
+            bottom = 100,
+        )
+        val result = SafetyGate.check(
+            AgentAction.TapXy(norm(205, screenWidth), norm(50, screenHeight)),
+            snapshot(normalNode, source = "vision"),
+            "打开微信",
+        )
+        assertEquals(GateResult.Allow, result)
+    }
+
+    @Test
+    fun `vision interaction without a confirmed package pauses`() {
+        val result = SafetyGate.check(
+            AgentAction.TapXy(500, 500),
+            snapshot(
+                node(1, "张三"),
+                source = "vision",
+                packageName = null,
+            ),
+            "打开微信",
+        )
+        assertEquals(
+            GateResult.Pause("视觉快照缺少前台包名，请人工确认"),
+            result,
+        )
+    }
+
     private fun snapshot(
         vararg nodes: UiNode,
         source: String = "accessibility",
+        packageName: String? = "com.tencent.mm",
     ): ScreenSnapshot = ScreenSnapshot(
-        packageName = "com.tencent.mm",
+        packageName = packageName,
         windowClassName = "android.widget.FrameLayout",
         width = screenWidth,
         height = screenHeight,

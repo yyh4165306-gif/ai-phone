@@ -16,6 +16,7 @@ import com.yyh.aiphone.agent.InputEvidence
 import com.yyh.aiphone.agent.PinyinSearch
 import com.yyh.aiphone.agent.ScreenSnapshot
 import com.yyh.aiphone.agent.UiNode
+import com.yyh.aiphone.agent.VisionGuard
 import com.yyh.aiphone.debug.AppLog
 import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +45,12 @@ data class ActionExecution(
 class AccessibilityActionExecutor(private val service: TriggerAccessibilityService) {
 
     suspend fun execute(action: AgentAction, snapshot: ScreenSnapshot): ActionExecution {
+        // A vision snapshot without a confirmed foreground package cannot safely inject taps or
+        // text: the user may have switched apps while the screenshot was being recognized.
+        if (VisionGuard.isUnsafeVisionInteraction(snapshot, action)) {
+            AppLog.w(TAG, "动作取消：视觉快照缺少前台包名")
+            return ActionExecution(false, action)
+        }
         // A tap/input is only valid while the app that produced the snapshot is still foreground.
         // Otherwise a window transition (or an overlay) could make us interact with a different app,
         // e.g. typing a WeChat message into AI Phone's own Base URL field.

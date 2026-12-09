@@ -11,7 +11,11 @@ package com.yyh.aiphone.agent
 object VisionTreeParser {
 
     internal const val MAX_NODES = 40
-    internal const val HALF_SIZE_PX = 28
+
+    /** Synthesized bounds are intentionally generous so edge taps can still find a label. */
+    internal const val CLICK_HALF_SIZE_PX = 64
+    internal const val EDIT_HALF_SIZE_PX = 40
+    internal const val DEFAULT_HALF_SIZE_PX = 28
 
     private val LINE_REGEX = Regex(
         """^\[\s*\d+\s*]\s*(.*?)\s*\(\s*([A-Za-z]+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*\)\s*$""",
@@ -45,14 +49,21 @@ object VisionTreeParser {
                     .replace("`", ""),
             )
             val type = match.groupValues[2].lowercase()
+            val clickable = type == "click" || type == "tap" || type == "button"
+            val editable = type == "edit" || type == "input"
             val xNorm = match.groupValues[3].toIntOrNull()?.coerceIn(0, 999) ?: return@forEach
             val yNorm = match.groupValues[4].toIntOrNull()?.coerceIn(0, 999) ?: return@forEach
             val centerX = normalizedToPixel(xNorm, screenWidth)
             val centerY = normalizedToPixel(yNorm, screenHeight)
-            val left = (centerX - HALF_SIZE_PX).coerceIn(0, screenWidth - 1)
-            val top = (centerY - HALF_SIZE_PX).coerceIn(0, screenHeight - 1)
-            val right = (centerX + HALF_SIZE_PX).coerceIn(left + 1, screenWidth)
-            val bottom = (centerY + HALF_SIZE_PX).coerceIn(top + 1, screenHeight)
+            val halfSize = when {
+                editable -> EDIT_HALF_SIZE_PX
+                clickable -> CLICK_HALF_SIZE_PX
+                else -> DEFAULT_HALF_SIZE_PX
+            }
+            val left = (centerX - halfSize).coerceIn(0, screenWidth - 1)
+            val top = (centerY - halfSize).coerceIn(0, screenHeight - 1)
+            val right = (centerX + halfSize).coerceIn(left + 1, screenWidth)
+            val bottom = (centerY + halfSize).coerceIn(top + 1, screenHeight)
             val clampedCenterX = (left + right) / 2
             val clampedCenterY = (top + bottom) / 2
             nodes.add(
@@ -60,9 +71,9 @@ object VisionTreeParser {
                     index = nodes.size + 1,
                     text = text,
                     className = "",
-                    clickable = type == "click" || type == "tap" || type == "button",
+                    clickable = clickable,
                     longClickable = false,
-                    editable = type == "edit" || type == "input",
+                    editable = editable,
                     scrollable = type == "scroll",
                     checkable = false,
                     checked = false,

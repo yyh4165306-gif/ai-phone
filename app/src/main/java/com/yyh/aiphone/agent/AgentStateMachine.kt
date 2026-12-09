@@ -242,7 +242,7 @@ class AgentStateMachine(
         var forceThinking = false
         var actionFailures = 0
         var iterations = 0
-        var pendingSnapshot: ScreenSnapshot? = null
+        var pendingSnapshot: PendingSnapshot? = null
         val visionPolicy = VisionFallbackPolicy()
         val searchTracker = SearchContextTracker()
         val waitGuard = ConsecutiveWaitGuard()
@@ -303,9 +303,18 @@ class AgentStateMachine(
                     return
                 }
 
-                var snapshot = pendingSnapshot
-                    ?: service.captureSnapshot(SNAPSHOT_NODES, allowSelf = false)
+                val pending = pendingSnapshot
                 pendingSnapshot = null
+                val nowMillis = SystemClock.elapsedRealtime()
+                val freshPending = pending?.takeIf { it.isFresh(nowMillis) }
+                if (pending != null && freshPending == null) {
+                    AppLog.w(
+                        TAG,
+                        "丢弃过期 pendingSnapshot age=${nowMillis - pending.capturedAtMillis}ms",
+                    )
+                }
+                var snapshot = freshPending?.snapshot
+                    ?: service.captureSnapshot(SNAPSHOT_NODES, allowSelf = false)
                 if (snapshot == null || snapshot.nodes.isEmpty()) {
                     when (
                         val vision = captureVisionSnapshot(
@@ -794,7 +803,10 @@ class AgentStateMachine(
                     delay(SEARCH_SETTLE_MS)
                     val settled = service.captureSnapshot(SNAPSHOT_NODES, allowSelf = false)
                     if (settled != null && settled.nodes.isNotEmpty()) {
-                        pendingSnapshot = settled
+                        pendingSnapshot = PendingSnapshot(
+                            snapshot = settled,
+                            capturedAtMillis = SystemClock.elapsedRealtime(),
+                        )
                         AppLog.i(
                             TAG,
                             "搜索提交后等待 ${SEARCH_SETTLE_MS}ms，已刷新结果树 " +
@@ -817,7 +829,10 @@ class AgentStateMachine(
                             )
                         ) {
                             is VisionResult.Success -> {
-                                pendingSnapshot = vision.snapshot
+                                pendingSnapshot = PendingSnapshot(
+                                    snapshot = vision.snapshot,
+                                    capturedAtMillis = SystemClock.elapsedRealtime(),
+                                )
                                 history.add(visionHistoryLine(vision.snapshot))
                                 actionFailures = 0
                                 forceThinking = settings.autoThinkingOnStuck
@@ -863,7 +878,10 @@ class AgentStateMachine(
                     }
                     when (vision) {
                         is VisionResult.Success -> {
-                            pendingSnapshot = vision.snapshot
+                            pendingSnapshot = PendingSnapshot(
+                                snapshot = vision.snapshot,
+                                capturedAtMillis = SystemClock.elapsedRealtime(),
+                            )
                             history.add(visionHistoryLine(vision.snapshot))
                             AppLog.i(TAG, "连续等待无进展，视觉兜底成功，改用视觉树继续")
                             continue
@@ -1176,7 +1194,10 @@ class AgentStateMachine(
         if (width <= 0 || height <= 0) {
             return VisionResult.Failure("无法获取屏幕尺寸")
         }
-        val packageName = preferredPackage ?: service.activePackageName()
+        val packageName = (preferredPackage ?: service.activePackageName())
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return VisionResult.Failure("无法确认前台应用")
 
         OverlayStatusBus.update(
             mode = OverlayMode.RUNNING,
@@ -1209,6 +1230,13 @@ class AgentStateMachine(
                 "截图全黑（可能受 FLAG_SECURE/高级保护保护），视觉兜底不可用",
             )
         }
+        val packageBeforeVision = service.activePackageName()
+        if (packageBeforeVision.isNullOrBlank() || packageBeforeVision != packageName) {
+            return VisionResult.Failure(
+                "前台应用已变化（$packageName → ${packageBeforeVision ?: "未知"}），" +
+                    "视觉兜底已取消",
+            )
+        }
 
         policy.onUsed(trigger)
         OverlayStatusBus.update(
@@ -1232,6 +1260,15 @@ class AgentStateMachine(
         }
         if (text.isEmpty()) {
             return VisionResult.Failure("视觉模型返回为空")
+        }
+        val packageAfterVision = service.activePackageName()
+        if (packageAfterVision.isNullOrBlank()) {
+            return VisionResult.Failure("识别完成后无法确认前台应用")
+        }
+        if (packageAfterVision != packageName) {
+            return VisionResult.Failure(
+                "识别完成后前台应用已变化（$packageName → $packageAfterVision），请重新抓取",
+            )
         }
         val parsed = VisionTreeParser.parse(text, width, height, packageName)
             ?: return VisionResult.Failure("视觉模型未识别到有效界面元素")

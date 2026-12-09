@@ -114,6 +114,25 @@ class VisionTreeParserTest {
     }
 
     @Test
+    fun `click and edit nodes get enlarged synthetic bounds`() {
+        val snapshot = VisionTreeParser.parse(
+            """
+            [1] 按钮 (Click, 500,500)
+            [2] 输入框 (Edit, 300,300)
+            """.trimIndent(),
+            1080,
+            2400,
+        )
+
+        assertNotNull(snapshot)
+        requireNotNull(snapshot)
+        val click = snapshot.nodes[0]
+        val edit = snapshot.nodes[1]
+        assertTrue(click.right - click.left >= VisionTreeParser.CLICK_HALF_SIZE_PX * 2)
+        assertTrue(edit.right - edit.left >= VisionTreeParser.EDIT_HALF_SIZE_PX * 2)
+    }
+
+    @Test
     fun `empty replies and replies without valid lines return null`() {
         assertNull(VisionTreeParser.parse("", 1080, 2400))
         assertNull(VisionTreeParser.parse("EMPTY", 1080, 2400))

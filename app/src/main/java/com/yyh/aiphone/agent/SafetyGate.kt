@@ -26,6 +26,7 @@ object SafetyGate {
     private val MESSAGE_CONTENT = Regex("消息[是为：: ]*[\"“]?([^\\s，。,.!！?？]{1,100})")
     private val CONTENT_CONTENT = Regex("内容[是为：: ]*[\"“]?([^\\s，。,.!！?？]{1,100})")
     private val VISION_PASSWORD = Regex("密码|支付密码|\\bpin\\b", RegexOption.IGNORE_CASE)
+    private const val VISION_ASSOCIATION_RADIUS_PX = 110
 
     fun check(
         action: AgentAction,
@@ -36,6 +37,24 @@ object SafetyGate {
             return GateResult.Pause(action.reason)
         }
 
+        if (VisionGuard.isUnsafeVisionInteraction(snapshot, action)) {
+            return GateResult.Pause("视觉快照缺少前台包名，请人工确认")
+        }
+
+        val visionTarget = if (snapshot.source == "vision" &&
+            (action is AgentAction.Tap || action is AgentAction.TapXy)
+        ) {
+            resolveVisionTarget(action, snapshot)
+        } else {
+            null
+        }
+        if (snapshot.source == "vision" &&
+            (action is AgentAction.Tap || action is AgentAction.TapXy) &&
+            visionTarget == null
+        ) {
+            return GateResult.Pause("视觉兜底无法确认点击目标，请人工确认")
+        }
+
         if (snapshot.source == "vision") {
             // A vision tree has no password/isEditable flags. Typing is never allowed there, and a
             // tap on a password/PIN label always asks the human. Existing high-risk rules still run
@@ -43,11 +62,7 @@ object SafetyGate {
             if (action is AgentAction.Input) {
                 return GateResult.Pause("视觉兜底无法确认输入框安全性，请人工输入")
             }
-            val visionTarget = targetNode(action, snapshot)
-            if ((action is AgentAction.Tap || action is AgentAction.TapXy) &&
-                visionTarget != null &&
-                VISION_PASSWORD.containsMatchIn(visionTarget.text)
-            ) {
+            if (visionTarget != null && VISION_PASSWORD.containsMatchIn(visionTarget.text)) {
                 return GateResult.Pause("检测到密码/支付密码，请人工确认")
             }
         }
@@ -56,7 +71,7 @@ object SafetyGate {
             return GateResult.Pause("检测到密码框，请人工输入")
         }
 
-        val target = targetNode(action, snapshot)
+        val target = visionTarget ?: targetNode(action, snapshot)
         val riskyText = buildList {
             if (action is AgentAction.Input) add(action.text)
             if (target != null) {
@@ -109,6 +124,46 @@ object SafetyGate {
             snapshot.nodes.firstOrNull { it.index == id }
         }
         else -> null
+    }
+
+    /**
+     * Vision nodes only have synthesized rectangles. If a tap lands just outside the rectangle,
+     * associate it with the nearest labelled node within a small radius so high-risk/password/send
+     * labels still block. No nearby label means the caller must ask the human.
+     */
+    private fun resolveVisionTarget(
+        action: AgentAction,
+        snapshot: ScreenSnapshot,
+    ): UiNode? = when (action) {
+        is AgentAction.Tap -> action.id?.let { id ->
+            snapshot.nodes.firstOrNull { it.index == id }
+        }
+
+        is AgentAction.TapXy -> nodeAt(snapshot, action.xNorm, action.yNorm)
+            ?: nearestVisionNode(snapshot, action.xNorm, action.yNorm)
+
+        else -> null
+    }
+
+    private fun nearestVisionNode(
+        snapshot: ScreenSnapshot,
+        xNorm: Int,
+        yNorm: Int,
+    ): UiNode? {
+        val x = normToPixel(xNorm, snapshot.width)
+        val y = normToPixel(yNorm, snapshot.height)
+        val maxDistanceSq = VISION_ASSOCIATION_RADIUS_PX.toLong() *
+            VISION_ASSOCIATION_RADIUS_PX
+        return snapshot.nodes
+            .filter { node -> node.text.isNotBlank() }
+            .minByOrNull { node -> distanceSq(node, x, y) }
+            ?.takeIf { node -> distanceSq(node, x, y) <= maxDistanceSq }
+    }
+
+    private fun distanceSq(node: UiNode, x: Int, y: Int): Long {
+        val dx = (node.centerX - x).toLong()
+        val dy = (node.centerY - y).toLong()
+        return dx * dx + dy * dy
     }
 
     /** Returns the smallest visible node containing the normalized point, if any. */

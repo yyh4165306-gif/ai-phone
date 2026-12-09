@@ -20,6 +20,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.yyh.aiphone.MainActivity
+import com.yyh.aiphone.agent.AgentStatus
+import com.yyh.aiphone.agent.AgentUiState
 import com.yyh.aiphone.agent.ApiConfig
 import com.yyh.aiphone.agent.OpenAiClient
 import com.yyh.aiphone.data.SettingsRepository
@@ -74,6 +76,10 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
     private var panelStatusTitle: TextView? = null
     private var panelDetail: TextView? = null
     private var panelFlow: TextView? = null
+    private var taskRow: LinearLayout? = null
+
+    private var agentState: AgentUiState? = null
+    private var agentControls: AgentControls? = null
 
     private var resultView: View? = null
     private var resultParams: WindowManager.LayoutParams? = null
@@ -86,6 +92,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
     private var destroyed = false
     private var capturing = false
     private var screenshotting = false
+    private var actionPassthrough = false
 
     private var downRawX = 0f
     private var downRawY = 0f
@@ -138,6 +145,9 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         panelStatusTitle = null
         panelDetail = null
         panelFlow = null
+        taskRow = null
+        agentState = null
+        agentControls = null
         resultView = null
         resultParams = null
         scope.cancel()
@@ -166,7 +176,8 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
 
         when (state.mode) {
             OverlayMode.RUNNING, OverlayMode.WAITING_HUMAN -> cancelAutoHide()
-            OverlayMode.IDLE, OverlayMode.ERROR -> if (activated) scheduleAutoHide()
+            OverlayMode.IDLE, OverlayMode.DONE, OverlayMode.ERROR ->
+                if (activated) scheduleAutoHide()
         }
     }
 
@@ -174,6 +185,66 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
     fun noteInteraction() {
         if (destroyed || !activated) return
         scheduleAutoHide()
+    }
+
+    /**
+     * Loads the overlay (if needed) and opens the status panel for an agent run. The panel is kept
+     * attached while RUNNING/WAITING_HUMAN; the user can still collapse it and keep the bubble.
+     */
+    fun showTaskPanel() {
+        if (destroyed) return
+        if (!activated) {
+            if (!activate()) return
+        } else {
+            show()
+        }
+        attachPanel()
+        setStatus(OverlayStatusBus.state.value)
+        renderAgentControls()
+        noteInteraction()
+    }
+
+    /** Mirrors the agent state into the status panel and the pause/resume/stop row. */
+    fun setAgentState(state: AgentUiState) {
+        if (destroyed) return
+        agentState = state
+        renderAgentControls()
+        panelDetail?.text = OverlayStatusBus.state.value.detail.ifBlank { state.message }
+    }
+
+    fun setAgentControls(
+        onPause: () -> Unit,
+        onResume: () -> Unit,
+        onStop: () -> Unit,
+    ) {
+        if (destroyed) return
+        agentControls = AgentControls(onPause, onResume, onStop)
+        renderAgentControls()
+    }
+
+    /**
+     * While an agent action is injected, make every overlay window non-touchable so a tap that
+     * happens to land over the panel/bubble reaches the target app instead. Touchability is
+     * restored as soon as the action finishes.
+     */
+    fun setActionPassthrough(enabled: Boolean) {
+        if (destroyed || actionPassthrough == enabled) return
+        actionPassthrough = enabled
+        updateWindowFlags(bubbleView, bubbleParams)
+        updateWindowFlags(panelView, panelParams)
+        updateWindowFlags(resultView, resultParams)
+    }
+
+    private fun updateWindowFlags(view: View?, params: WindowManager.LayoutParams?) {
+        if (view == null || params == null) return
+        val target = if (actionPassthrough) {
+            BASE_FLAGS or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        } else {
+            BASE_FLAGS
+        }
+        if (params.flags == target) return
+        params.flags = target
+        runCatching { windowManager.updateViewLayout(view, params) }
     }
 
     /**
@@ -510,6 +581,59 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         OverlayStatusBus.appendStep(step)
     }
 
+    private fun renderAgentControls() {
+        val row = taskRow ?: return
+        row.removeAllViews()
+        val state = agentState
+        val controls = agentControls
+        if (state == null || controls == null) {
+            row.visibility = View.GONE
+            return
+        }
+        when (state.status) {
+            AgentStatus.RUNNING -> {
+                row.visibility = View.VISIBLE
+                addTaskButton(row, "暂停", primary = true) {
+                    noteInteraction()
+                    controls.onPause()
+                }
+                addTaskButton(row, "终止", primary = false) {
+                    noteInteraction()
+                    controls.onStop()
+                }
+            }
+
+            AgentStatus.WAITING_HUMAN -> {
+                row.visibility = View.VISIBLE
+                addTaskButton(row, "继续", primary = true) {
+                    noteInteraction()
+                    controls.onResume()
+                }
+                addTaskButton(row, "终止", primary = false) {
+                    noteInteraction()
+                    controls.onStop()
+                }
+            }
+
+            else -> row.visibility = View.GONE
+        }
+    }
+
+    private fun addTaskButton(
+        parent: LinearLayout,
+        text: String,
+        primary: Boolean,
+        onClick: () -> Unit,
+    ) {
+        val button = actionButton(text, primary, onClick)
+        parent.addView(
+            button,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (parent.childCount > 0) leftMargin = dp(8)
+            },
+        )
+    }
+
     // ---------------------------------------------------------------------------------------------
     // Bubble
 
@@ -538,7 +662,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
             size,
             size,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            BASE_FLAGS,
+            currentWindowFlags(),
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -666,6 +790,20 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
             ).apply { bottomMargin = dp(10) },
         )
 
+        val taskControls = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+        }
+        root.addView(
+            taskControls,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(10) },
+        )
+        taskRow = taskControls
+
         val grab = actionButton("抓取当前界面", primary = true) {
             noteInteraction()
             scope.launch { captureTargetTree() }
@@ -705,7 +843,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
             dp(320),
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            BASE_FLAGS,
+            currentWindowFlags(),
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -771,7 +909,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
             dp(340),
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            BASE_FLAGS,
+            currentWindowFlags(),
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.CENTER
@@ -960,9 +1098,16 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         return view.measuredHeight
     }
 
+    private fun currentWindowFlags(): Int = if (actionPassthrough) {
+        BASE_FLAGS or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+    } else {
+        BASE_FLAGS
+    }
+
     private fun bubbleColor(mode: OverlayMode): Int = when (mode) {
         OverlayMode.IDLE -> if (darkMode) 0xFF7986CB.toInt() else 0xFF3F51B5.toInt()
-        OverlayMode.RUNNING -> if (darkMode) 0xFF81C784.toInt() else 0xFF2E7D32.toInt()
+        OverlayMode.RUNNING, OverlayMode.DONE ->
+            if (darkMode) 0xFF81C784.toInt() else 0xFF2E7D32.toInt()
         OverlayMode.WAITING_HUMAN -> if (darkMode) 0xFFFB8C00.toInt() else 0xFFE65100.toInt()
         OverlayMode.ERROR -> if (darkMode) 0xFFEF5350.toInt() else 0xFFBA1A1A.toInt()
     }
@@ -1034,6 +1179,12 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
             super.onMeasure(widthMeasureSpec, bounded)
         }
     }
+
+    private data class AgentControls(
+        val onPause: () -> Unit,
+        val onResume: () -> Unit,
+        val onStop: () -> Unit,
+    )
 
     private sealed interface VisionFallback {
         data class Success(val text: String, val meta: String) : VisionFallback

@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 /** Visual state of the accessibility overlay. */
-enum class OverlayMode { IDLE, RUNNING, WAITING_HUMAN, ERROR }
+enum class OverlayMode { IDLE, RUNNING, WAITING_HUMAN, DONE, ERROR }
 
 /**
  * Immutable overlay state shared by the accessibility service, the floating ball and the settings

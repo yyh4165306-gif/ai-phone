@@ -51,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -62,6 +63,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yyh.aiphone.BuildConfig
+import com.yyh.aiphone.agent.AgentStatus
 import com.yyh.aiphone.data.AppSettings
 import com.yyh.aiphone.debug.AppLog
 import com.yyh.aiphone.service.RunMode
@@ -76,6 +78,7 @@ fun SettingsScreen(
     onOpenLogs: () -> Unit,
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val settingsLoaded by viewModel.settingsLoaded.collectAsStateWithLifecycle()
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
@@ -91,6 +94,8 @@ fun SettingsScreen(
     val treeSnapshot by viewModel.treeSnapshot.collectAsStateWithLifecycle()
     val screenshotState by viewModel.screenshotShareState.collectAsStateWithLifecycle()
     val repairMessage by viewModel.repairMessage.collectAsStateWithLifecycle()
+    val agentState by viewModel.agentState.collectAsStateWithLifecycle()
+    val triggerToken by viewModel.triggerToken.collectAsStateWithLifecycle()
 
     val scope = rememberCoroutineScope()
     val clipboard = remember(context) {
@@ -115,7 +120,14 @@ fun SettingsScreen(
         }
     }
 
+    // Never let a restored TextField keep focus/IME after returning to this screen: it swallows
+    // scroll gestures and can leave the keyboard open over the settings page.
+    LaunchedEffect(Unit) {
+        focusManager.clearFocus(force = true)
+    }
+
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        focusManager.clearFocus(force = true)
         viewModel.refreshSystemStatus()
     }
 
@@ -532,17 +544,98 @@ fun SettingsScreen(
                 )
                 Button(
                     onClick = {
-                        viewModel.saveManualPromptNow(lastPrompt)
                         if (lastPrompt.isBlank()) {
                             scope.launch { snackbarHostState.showSnackbar("请先输入测试指令") }
-                        } else {
-                            AppLog.i("ManualTest", "手动测试指令（阶段一仅记录，不执行）: $lastPrompt")
-                            scope.launch { snackbarHostState.showSnackbar("执行引擎将在阶段三接入") }
+                        } else if (viewModel.runAgent(lastPrompt)) {
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    "任务已启动；悬浮面板或下方按钮可暂停/继续/终止",
+                                )
+                            }
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
+                    enabled = agentState.status != AgentStatus.RUNNING &&
+                        agentState.status != AgentStatus.WAITING_HUMAN,
                 ) {
                     Text("运行测试")
+                }
+
+                val agentColor = when (agentState.status) {
+                    AgentStatus.RUNNING, AgentStatus.DONE -> successColor
+                    AgentStatus.WAITING_HUMAN -> warningColor
+                    AgentStatus.ERROR -> dangerColor
+                    AgentStatus.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                val agentLabel = when (agentState.status) {
+                    AgentStatus.IDLE -> "空闲"
+                    AgentStatus.RUNNING -> "执行中"
+                    AgentStatus.WAITING_HUMAN -> "等待人工确认"
+                    AgentStatus.DONE -> "已完成"
+                    AgentStatus.ERROR -> "执行失败"
+                }
+                Text(
+                    text = "Agent：$agentLabel · ${agentState.step}/${agentState.maxSteps} 步",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = agentColor,
+                )
+                if (agentState.message.isNotBlank()) {
+                    Text(
+                        text = agentState.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = agentColor,
+                    )
+                }
+                if (agentState.lastAction.isNotBlank()) {
+                    Text(
+                        text = "最近动作：${agentState.lastAction}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                when (agentState.status) {
+                    AgentStatus.RUNNING -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = viewModel::pauseAgent,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("暂停")
+                            }
+                            OutlinedButton(
+                                onClick = viewModel::stopAgent,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("终止")
+                            }
+                        }
+                    }
+
+                    AgentStatus.WAITING_HUMAN -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                onClick = viewModel::resumeAgent,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("继续")
+                            }
+                            OutlinedButton(
+                                onClick = viewModel::stopAgent,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("终止")
+                            }
+                        }
+                    }
+
+                    else -> Unit
                 }
             }
 
@@ -632,6 +725,56 @@ fun SettingsScreen(
                 ) {
                     Text("清空日志")
                 }
+                HorizontalDivider()
+                Text(
+                    text = "Tasker / 调试触发",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "触发 token（首次启动自动生成，勿外泄）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = triggerToken.ifBlank { "生成中…" },
+                        modifier = Modifier.weight(1f),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                    )
+                    TextButton(
+                        onClick = {
+                            if (triggerToken.isBlank()) {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("token 尚未生成")
+                                }
+                            } else {
+                                clipboard.setPrimaryClip(
+                                    ClipData.newPlainText("AI Phone trigger token", triggerToken),
+                                )
+                                scope.launch { snackbarHostState.showSnackbar("已复制触发 token") }
+                            }
+                        },
+                    ) {
+                        Text("复制")
+                    }
+                }
+                Text(
+                    text = "广播 action：com.yyh.aiphone.RUN_GOAL\n" +
+                        "extras：goal（目标，≤1000 字）与 token（上方字符串）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "Tasker 配置：Action 选 Send Broadcast，Action 填 " +
+                        "com.yyh.aiphone.RUN_GOAL，Extras 填 goal:打开微信… 和 token:上方 token。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Text(
                     text = if (crashLogCount == 0) {
                         "崩溃日志：无"
@@ -650,7 +793,7 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = "阶段二：省电无障碍壳、界面树剪枝、无障碍截屏、悬浮球抓取面板与按需 Shizuku 已接入。执行引擎、安全门控与 Bixby 抢词将在后续阶段接入。",
+                    text = "阶段三：执行闭环、四道安全门控、TTS 人工确认、悬浮胶囊暂停/继续与断点续传已接入；Bixby 语音抢词在阶段四。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

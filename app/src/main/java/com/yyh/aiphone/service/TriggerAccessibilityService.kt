@@ -7,6 +7,9 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
+import com.yyh.aiphone.agent.AgentStateMachine
+import com.yyh.aiphone.agent.AgentUiState
 import com.yyh.aiphone.agent.ScreenSnapshot
 import com.yyh.aiphone.agent.UiautomatorTreeParser
 import com.yyh.aiphone.agent.UiTreePruner
@@ -54,6 +57,8 @@ class TriggerAccessibilityService : AccessibilityService() {
     private var serviceScope: CoroutineScope? = null
     private var overlayManager: FloatingCapsuleManager? = null
     @Volatile
+    private var agentMachine: AgentStateMachine? = null
+    @Volatile
     private var lastRunEndedAt: Long = 0L
     @Volatile
     private var sstRestoreList: String? = null
@@ -62,6 +67,9 @@ class TriggerAccessibilityService : AccessibilityService() {
 
     val overlay: FloatingCapsuleManager?
         get() = overlayManager
+
+    val agent: AgentStateMachine?
+        get() = agentMachine
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -75,6 +83,7 @@ class TriggerAccessibilityService : AccessibilityService() {
             detail = "无障碍已连接",
         )
         startOverlay()
+        startAgentMachine()
         AppLog.i(
             TAG,
             "无障碍服务已连接：AutoJs6 兼容模式（全包内容可读，仅窗口状态事件）" +
@@ -271,6 +280,71 @@ class TriggerAccessibilityService : AccessibilityService() {
                     )
                 }
             }
+        }
+    }
+
+    /** Convenience wrapper used by the executor after open_app/home fallbacks. */
+    suspend fun captureAfterAction(maxNodes: Int = 80): ScreenSnapshot? =
+        captureSnapshot(maxNodes)
+
+    /**
+     * Starts the agent if the service is connected and no task is already running. Returns false
+     * for a rejected start so the settings screen can tell the user; a call from a background
+     * thread is posted to the main thread (the caller optimistically gets true).
+     */
+    fun startAgent(goal: String): Boolean {
+        if (!isConnected) {
+            AppLog.w(TAG, "startAgent 失败：无障碍服务未连接")
+            return false
+        }
+        if (goal.isBlank()) return false
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Handler(Looper.getMainLooper()).post { startAgentOnMain(goal) }
+            return true
+        }
+        return startAgentOnMain(goal)
+    }
+
+    private fun startAgentOnMain(goal: String): Boolean {
+        val machine = agentMachine ?: run {
+            AppLog.w(TAG, "startAgent 失败：AgentStateMachine 未创建")
+            return false
+        }
+        val started = machine.start(goal)
+        if (started) {
+            overlayManager?.activate()
+            overlayManager?.showTaskPanel()
+        }
+        return started
+    }
+
+    fun pauseAgent() {
+        agentMachine?.pause()
+    }
+
+    fun resumeAgent() {
+        agentMachine?.resume()
+    }
+
+    fun stopAgent() {
+        agentMachine?.stop()
+    }
+
+    /**
+     * Closes an IME left open by the agent after typing. Only sends BACK when an input-method
+     * window is actually present, so it never navigates the target app by accident.
+     */
+    fun hideImeIfVisible() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Handler(Looper.getMainLooper()).post { hideImeIfVisible() }
+            return
+        }
+        val hasIme = runCatching {
+            windows.any { window -> window.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+        }.getOrDefault(false)
+        if (hasIme) {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            AppLog.i(TAG, "任务结束：已关闭输入法")
         }
     }
 
@@ -506,6 +580,11 @@ class TriggerAccessibilityService : AccessibilityService() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         serviceScope = scope
         val manager = FloatingCapsuleManager(this)
+        manager.setAgentControls(
+            onPause = { pauseAgent() },
+            onResume = { resumeAgent() },
+            onStop = { stopAgent() },
+        )
         overlayManager = manager
         scope.launch {
             SettingsRepository(this@TriggerAccessibilityService).overlayEnabled
@@ -517,7 +596,22 @@ class TriggerAccessibilityService : AccessibilityService() {
         }
     }
 
+    /** Creates the agent for this service connection and mirrors its state for the settings UI. */
+    private fun startAgentMachine() {
+        agentMachine?.destroy()
+        val scope = serviceScope ?: return
+        val machine = AgentStateMachine(this, SettingsRepository(this))
+        agentMachine = machine
+        scope.launch {
+            machine.state.collect { state -> _agentState.value = state }
+        }
+        AppLog.i(TAG, "AgentStateMachine 已创建")
+    }
+
     private fun teardownOverlay() {
+        agentMachine?.destroy()
+        agentMachine = null
+        _agentState.value = AgentUiState()
         overlayManager?.destroy()
         overlayManager = null
         serviceScope?.cancel()
@@ -570,6 +664,9 @@ class TriggerAccessibilityService : AccessibilityService() {
 
         private val _state = MutableStateFlow(ServiceState())
         val state: StateFlow<ServiceState> = _state.asStateFlow()
+
+        private val _agentState = MutableStateFlow(AgentUiState())
+        val agentState: StateFlow<AgentUiState> = _agentState.asStateFlow()
 
         @Volatile
         private var instance: TriggerAccessibilityService? = null

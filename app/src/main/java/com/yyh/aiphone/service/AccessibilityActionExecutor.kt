@@ -1,0 +1,517 @@
+package com.yyh.aiphone.service
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Path
+import android.graphics.Rect
+import android.os.Build
+import android.os.Bundle
+import android.view.accessibility.AccessibilityNodeInfo
+import com.yyh.aiphone.agent.AgentAction
+import com.yyh.aiphone.agent.ScreenSnapshot
+import com.yyh.aiphone.agent.UiNode
+import com.yyh.aiphone.debug.AppLog
+import kotlin.coroutines.resume
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * Executes one parsed [AgentAction] through the accessibility service. Every method is a `suspend`
+ * function so the state machine can keep the UI responsive; the service itself never starts a
+ * resident thread or keeps nodes after the call returns.
+ */
+class AccessibilityActionExecutor(private val service: TriggerAccessibilityService) {
+
+    suspend fun execute(action: AgentAction, snapshot: ScreenSnapshot): Boolean = when (action) {
+        is AgentAction.Tap -> tapNode(action, snapshot)
+        is AgentAction.TapXy -> tapNormalized(action.xNorm, action.yNorm, snapshot)
+        is AgentAction.Input -> input(action, snapshot)
+        is AgentAction.Swipe -> swipe(action, snapshot)
+        AgentAction.Back -> globalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+        AgentAction.Home -> globalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+        is AgentAction.OpenApp -> openApp(action.pkg)
+        is AgentAction.Wait -> {
+            delay(action.ms.coerceIn(MIN_WAIT_MS, MAX_WAIT_MS).toLong())
+            true
+        }
+
+        is AgentAction.AskHuman, is AgentAction.Done -> true
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Tap / swipe
+
+    private suspend fun tapNode(action: AgentAction.Tap, snapshot: ScreenSnapshot): Boolean {
+        val id = action.id ?: return false
+        val node = snapshot.nodes.firstOrNull { it.index == id }
+        if (node == null) {
+            AppLog.w(TAG, "点击失败：界面树里没有 id=$id")
+            return false
+        }
+        if (!tapPixels(node.centerX, node.centerY)) return false
+        delay(TAP_SETTLE_MS)
+        return true
+    }
+
+    private suspend fun tapNormalized(x: Int, y: Int, snapshot: ScreenSnapshot): Boolean {
+        val px = normToPixel(x, snapshot.width)
+        val py = normToPixel(y, snapshot.height)
+        if (!tapPixels(px, py)) return false
+        delay(TAP_SETTLE_MS)
+        return true
+    }
+
+    private suspend fun tapPixels(x: Int, y: Int): Boolean {
+        val safeX = x.coerceIn(0, (screenWidth() - 1).coerceAtLeast(0)).toFloat()
+        val safeY = y.coerceIn(0, (screenHeight() - 1).coerceAtLeast(0)).toFloat()
+        val path = Path().apply {
+            moveTo(safeX, safeY)
+            lineTo(safeX, safeY)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, TAP_DURATION_MS))
+            .build()
+        return dispatchGesture(gesture)
+    }
+
+    private suspend fun swipe(action: AgentAction.Swipe, snapshot: ScreenSnapshot): Boolean {
+        val fromX = normToPixel(action.fromX, snapshot.width).toFloat()
+        val fromY = normToPixel(action.fromY, snapshot.height).toFloat()
+        val toX = normToPixel(action.toX, snapshot.width).toFloat()
+        val toY = normToPixel(action.toY, snapshot.height).toFloat()
+        val path = Path().apply {
+            moveTo(fromX, fromY)
+            lineTo(toX, toY)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, SWIPE_DURATION_MS))
+            .build()
+        if (!dispatchGesture(gesture)) return false
+        delay(SWIPE_SETTLE_MS)
+        return true
+    }
+
+    private suspend fun globalAction(action: Int): Boolean {
+        val performed = withContext(Dispatchers.Main.immediate) {
+            runCatching { service.performGlobalAction(action) }.getOrDefault(false)
+        }
+        delay(GLOBAL_ACTION_SETTLE_MS)
+        return performed
+    }
+
+    private suspend fun dispatchGesture(gesture: GestureDescription): Boolean =
+        withContext(Dispatchers.Main.immediate) {
+            withTimeoutOrNull(GESTURE_TIMEOUT_MS) {
+                suspendCancellableCoroutine { continuation ->
+                    val callback = object : AccessibilityService.GestureResultCallback() {
+                        override fun onCompleted(gestureDescription: GestureDescription?) {
+                            if (continuation.isActive) continuation.resume(true)
+                        }
+
+                        override fun onCancelled(gestureDescription: GestureDescription?) {
+                            if (continuation.isActive) continuation.resume(false)
+                        }
+                    }
+                    val accepted = runCatching {
+                        service.dispatchGesture(gesture, callback, null)
+                    }.getOrDefault(false)
+                    if (!accepted && continuation.isActive) continuation.resume(false)
+                }
+            } ?: false
+        }
+
+    // ---------------------------------------------------------------------------------------------
+    // Text input
+
+    private suspend fun input(action: AgentAction.Input, snapshot: ScreenSnapshot): Boolean {
+        val target = action.id?.let { id -> snapshot.nodes.firstOrNull { it.index == id } }
+        if (action.id != null && target == null) {
+            AppLog.w(TAG, "输入失败：界面树里没有 id=${action.id}")
+            return false
+        }
+        val preferredPoint = target?.let { it.centerX to it.centerY }
+        if (target != null) {
+            if (!tapPixels(target.centerX, target.centerY)) return false
+            delay(INPUT_FOCUS_DELAY_MS)
+        }
+
+        val root = withContext(Dispatchers.Main.immediate) {
+            runCatching { service.rootInActiveWindow }.getOrNull()
+        }
+        if (root == null) {
+            AppLog.w(TAG, "输入失败：rootInActiveWindow 为空")
+            return false
+        }
+        try {
+            val editable = findEditable(root, preferredPoint)
+            if (editable == null) {
+                AppLog.w(TAG, "输入失败：找不到可编辑节点")
+                return false
+            }
+            try {
+                val ok = setText(editable, action.text)
+                if (ok) delay(INPUT_SETTLE_MS)
+                return ok
+            } finally {
+                recycle(editable)
+            }
+        } finally {
+            recycle(root)
+        }
+    }
+
+    /**
+     * Prefers the focused input, then an editable node containing the tapped point, then the first
+     * editable node in the window. Nodes other than the returned one are recycled in `finally`.
+     */
+    private fun findEditable(
+        root: AccessibilityNodeInfo,
+        preferredPoint: Pair<Int, Int>?,
+    ): AccessibilityNodeInfo? {
+        val focused = runCatching {
+            root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        }.getOrNull()
+        if (focused != null) {
+            if (isEditableNode(focused)) return focused
+            recycle(focused)
+        }
+
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        val visited = ArrayList<AccessibilityNodeInfo>()
+        var fallback: AccessibilityNodeInfo? = null
+        var result: AccessibilityNodeInfo? = null
+        queue.addLast(root)
+        try {
+            while (queue.isNotEmpty() && visited.size < MAX_EDITABLE_VISITED) {
+                val node = queue.removeFirst()
+                visited.add(node)
+                if (node !== root && isEditableNode(node)) {
+                    if (preferredPoint != null && containsPoint(node, preferredPoint)) {
+                        result = node
+                        break
+                    }
+                    if (fallback == null) fallback = node
+                }
+                val childCount = runCatching { node.childCount }.getOrDefault(0)
+                for (index in 0 until childCount) {
+                    runCatching { node.getChild(index) }.getOrNull()?.let(queue::addLast)
+                }
+            }
+            result = result ?: fallback
+            return result
+        } finally {
+            visited.forEach { node ->
+                if (node !== root && node !== result) recycle(node)
+            }
+            while (queue.isNotEmpty()) {
+                val queued = queue.removeFirst()
+                if (queued !== root && queued !== result) recycle(queued)
+            }
+        }
+    }
+
+    private fun isEditableNode(node: AccessibilityNodeInfo): Boolean =
+        runCatching { node.isEditable }.getOrDefault(false) &&
+            runCatching { node.isVisibleToUser }.getOrDefault(false) &&
+            runCatching { node.isEnabled }.getOrDefault(false)
+
+    private fun containsPoint(node: AccessibilityNodeInfo, point: Pair<Int, Int>): Boolean {
+        val bounds = Rect()
+        val ok = runCatching { node.getBoundsInScreen(bounds) }.isSuccess
+        return ok && bounds.contains(point.first, point.second)
+    }
+
+    private fun setText(node: AccessibilityNodeInfo, text: String): Boolean {
+        runCatching { node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+        val arguments = Bundle().apply {
+            putCharSequence(
+                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                text,
+            )
+        }
+        val set = runCatching {
+            node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
+        }.getOrDefault(false)
+        if (set) return true
+
+        AppLog.w(TAG, "ACTION_SET_TEXT 失败，回退剪贴板粘贴")
+        val clipboard = service.getSystemService(ClipboardManager::class.java) ?: return false
+        val copied = runCatching {
+            clipboard.setPrimaryClip(ClipData.newPlainText("AI Phone 输入", text))
+        }.isSuccess
+        if (!copied) return false
+        runCatching { node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+        return runCatching {
+            node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Repeats the previous action when the screen did not change. The first retry repeats the
+     * gesture (WeChat often swallows the first tap during an animation); later retries use a
+     * node-level ACTION_CLICK, which works when coordinate input is delivered to the wrong layer.
+     */
+    suspend fun retryLastAction(
+        action: AgentAction,
+        snapshot: ScreenSnapshot,
+        useNodeAction: Boolean,
+    ): Boolean = when (action) {
+        is AgentAction.Tap -> {
+            val node = action.id?.let { id -> snapshot.nodes.firstOrNull { it.index == id } }
+            if (node == null) {
+                false
+            } else if (useNodeAction && performNodeClick(node)) {
+                delay(TAP_SETTLE_MS)
+                true
+            } else {
+                val tapped = tapPixels(node.centerX, node.centerY)
+                if (tapped) delay(TAP_SETTLE_MS)
+                tapped
+            }
+        }
+
+        is AgentAction.TapXy -> tapNormalized(action.xNorm, action.yNorm, snapshot)
+        is AgentAction.Swipe -> swipe(action, snapshot)
+        is AgentAction.OpenApp -> openApp(action.pkg)
+        AgentAction.Back -> globalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+        AgentAction.Home -> globalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+        else -> false
+    }
+
+    /** Re-reads the live window and invokes ACTION_CLICK on the matching clickable node. */
+    private suspend fun performNodeClick(target: UiNode): Boolean {
+        val root = withContext(Dispatchers.Main.immediate) {
+            runCatching { service.rootInActiveWindow }.getOrNull()
+        } ?: return false
+        try {
+            val node = findClickableNode(root, target) ?: return false
+            return try {
+                withContext(Dispatchers.Main.immediate) {
+                    runCatching {
+                        node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    }.getOrDefault(false)
+                }
+            } finally {
+                recycle(node)
+            }
+        } finally {
+            recycle(root)
+        }
+    }
+
+    /**
+     * Finds the live node matching a pruned snapshot entry. Prefers a clickable node whose bounds
+     * contain the snapshot centre, then a clickable node with identical text/description.
+     */
+    private fun findClickableNode(
+        root: AccessibilityNodeInfo,
+        target: UiNode,
+    ): AccessibilityNodeInfo? {
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        val visited = ArrayList<AccessibilityNodeInfo>()
+        var result: AccessibilityNodeInfo? = null
+        queue.addLast(root)
+        try {
+            while (queue.isNotEmpty() && visited.size < MAX_CLICKABLE_VISITED) {
+                val node = queue.removeFirst()
+                visited.add(node)
+                if (node !== root && isClickableNode(node)) {
+                    val bounds = Rect()
+                    val hasBounds = runCatching { node.getBoundsInScreen(bounds) }.isSuccess
+                    val containsCentre = hasBounds && bounds.contains(target.centerX, target.centerY)
+                    val sameText = target.text.isNotBlank() && runCatching {
+                        node.text?.toString() == target.text ||
+                            node.contentDescription?.toString() == target.text
+                    }.getOrDefault(false)
+                    if (containsCentre || sameText) {
+                        result = node
+                        break
+                    }
+                }
+                val childCount = runCatching { node.childCount }.getOrDefault(0)
+                for (index in 0 until childCount) {
+                    runCatching { node.getChild(index) }.getOrNull()?.let(queue::addLast)
+                }
+            }
+            return result
+        } finally {
+            visited.forEach { node ->
+                if (node !== root && node !== result) recycle(node)
+            }
+            while (queue.isNotEmpty()) {
+                val queued = queue.removeFirst()
+                if (queued !== root && queued !== result) recycle(queued)
+            }
+        }
+    }
+
+    private fun isClickableNode(node: AccessibilityNodeInfo): Boolean =
+        runCatching { node.isClickable }.getOrDefault(false) &&
+            runCatching { node.isVisibleToUser }.getOrDefault(false) &&
+            runCatching { node.isEnabled }.getOrDefault(false)
+
+    // ---------------------------------------------------------------------------------------------
+    // App launch
+
+    /**
+     * Tries the launcher intent first. Android can silently reject a background `startActivity`, so
+     * after verifying that the foreground package did not change this goes Home and clicks the app
+     * label in the launcher, then verifies the target package again. Neither the launcher nor the
+     * Recents window is ever treated as the target app.
+     */
+    private suspend fun openApp(pkg: String): Boolean {
+        val labels = appLabels(pkg)
+        val launched = withContext(Dispatchers.Main.immediate) {
+            runCatching {
+                val intent = service.packageManager.getLaunchIntentForPackage(pkg)
+                if (intent == null) {
+                    AppLog.w(TAG, "open_app：没有 $pkg 的启动入口")
+                    false
+                } else {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    service.startActivity(intent)
+                    true
+                }
+            }.getOrElse { error ->
+                AppLog.w(TAG, "open_app startActivity 失败: ${error.message}")
+                false
+            }
+        }
+
+        if (launched) {
+            delay(OPEN_APP_WAIT_MS)
+            if (currentPackage() == pkg) {
+                AppLog.i(TAG, "open_app 成功 pkg=$pkg")
+                return true
+            }
+            repeat(2) {
+                delay(OPEN_APP_RETRY_MS)
+                if (currentPackage() == pkg) return true
+            }
+        }
+
+        AppLog.w(TAG, "open_app 未进入 $pkg，尝试回到桌面点击图标")
+        withContext(Dispatchers.Main.immediate) {
+            runCatching { service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME) }
+        }
+        delay(HOME_SETTLE_MS)
+
+        val home = service.captureAfterAction(80)
+        if (home == null || home.nodes.isEmpty()) {
+            AppLog.w(TAG, "open_app 桌面兜底失败：桌面树为空")
+            return false
+        }
+        if (home.packageName == pkg) return true
+
+        val candidates = home.nodes.filter { node ->
+            node.text.isNotBlank() && labels.any { label ->
+                node.text.contains(label, ignoreCase = true)
+            }
+        }
+        val target = candidates.firstOrNull { it.clickable } ?: candidates.firstOrNull()
+        if (target == null) {
+            AppLog.w(TAG, "open_app 桌面兜底失败：找不到 ${labels.joinToString("/")} 图标")
+            return false
+        }
+
+        AppLog.i(TAG, "open_app 桌面兜底点击「${target.text}」")
+        if (!tapPixels(target.centerX, target.centerY)) return false
+        delay(OPEN_APP_WAIT_MS)
+        if (currentPackage() == pkg) {
+            AppLog.i(TAG, "open_app 桌面兜底成功 pkg=$pkg")
+            return true
+        }
+        delay(OPEN_APP_RETRY_MS)
+        val after = service.captureAfterAction(80)
+        val success = after?.packageName == pkg
+        AppLog.i(TAG, "open_app 桌面兜底结束 pkg=${after?.packageName} success=$success")
+        return success
+    }
+
+    private suspend fun currentPackage(): String? {
+        val root = withContext(Dispatchers.Main.immediate) {
+            runCatching { service.rootInActiveWindow }.getOrNull()
+        } ?: return null
+        return try {
+            root.packageName?.toString()
+        } finally {
+            recycle(root)
+        }
+    }
+
+    /**
+     * Display label plus a few known package aliases. The alias is essential for WeChat because the
+     * system label can be localized differently from the user's goal wording.
+     */
+    private fun appLabels(pkg: String): List<String> {
+        val packageManager = service.packageManager
+        val label = runCatching {
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getApplicationInfo(
+                    pkg,
+                    PackageManager.ApplicationInfoFlags.of(0),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getApplicationInfo(pkg, 0)
+            }
+            packageManager.getApplicationLabel(info).toString()
+        }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+
+        return buildList {
+            if (label != null) add(label)
+            when (pkg) {
+                "com.tencent.mm" -> addAll(listOf("微信", "WeChat"))
+                "com.tencent.mobileqq" -> add("QQ")
+                "com.eg.android.AlipayGphone" -> add("支付宝")
+                "com.taobao.taobao" -> add("淘宝")
+                "com.jingdong.app.mall" -> add("京东")
+                "com.ss.android.ugc.aweme" -> add("抖音")
+            }
+        }.distinct()
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Helpers
+
+    private fun normToPixel(value: Int, size: Int): Int {
+        if (size <= 1) return 0
+        return ((value.coerceIn(0, 999).toLong() * (size - 1)) / 999L).toInt()
+    }
+
+    private fun screenWidth(): Int = service.resources.displayMetrics.widthPixels
+
+    private fun screenHeight(): Int = service.resources.displayMetrics.heightPixels
+
+    @Suppress("DEPRECATION")
+    private fun recycle(node: AccessibilityNodeInfo?) {
+        if (node == null) return
+        runCatching { node.recycle() }
+    }
+
+    private companion object {
+        const val TAG = "ActionExecutor"
+        const val TAP_DURATION_MS = 60L
+        const val SWIPE_DURATION_MS = 300L
+        const val TAP_SETTLE_MS = 600L
+        const val SWIPE_SETTLE_MS = 600L
+        const val INPUT_FOCUS_DELAY_MS = 250L
+        const val INPUT_SETTLE_MS = 500L
+        const val GLOBAL_ACTION_SETTLE_MS = 500L
+        const val GESTURE_TIMEOUT_MS = 2_000L
+        const val MIN_WAIT_MS = 200
+        const val MAX_WAIT_MS = 3_000
+        const val OPEN_APP_WAIT_MS = 1_200L
+        const val OPEN_APP_RETRY_MS = 600L
+        const val HOME_SETTLE_MS = 800L
+        const val MAX_EDITABLE_VISITED = 600
+        const val MAX_CLICKABLE_VISITED = 600
+    }
+}

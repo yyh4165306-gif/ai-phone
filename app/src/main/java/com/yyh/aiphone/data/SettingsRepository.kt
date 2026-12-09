@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.io.IOException
+import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -36,6 +37,8 @@ class SettingsRepository(context: Context) {
     val shizukuEnhanced: Flow<Boolean> = settings.map { it.shizukuEnhanced }
 
     val overlayEnabled: Flow<Boolean> = settings.map { it.overlayEnabled }
+
+    val triggerToken: Flow<String> = settings.map { it.triggerToken }
 
     suspend fun saveApiConfig(baseUrl: String, apiKey: String, model: String) {
         dataStore.edit { preferences ->
@@ -73,6 +76,26 @@ class SettingsRepository(context: Context) {
         dataStore.edit { it[Keys.LAST_MANUAL_PROMPT] = prompt }
     }
 
+    /**
+     * Returns the persisted trigger token, generating a 32-character hex token (UUID without
+     * dashes) on first use. Never hard-coded and never logged.
+     */
+    suspend fun ensureTriggerToken(): String {
+        var token = ""
+        dataStore.edit { preferences ->
+            val existing = preferences[Keys.TRIGGER_TOKEN]
+                ?.takeIf { it.length == TRIGGER_TOKEN_LENGTH && it.all { char -> char.isHexDigit() } }
+            token = existing ?: UUID.randomUUID().toString().replace("-", "")
+            if (existing == null) {
+                preferences[Keys.TRIGGER_TOKEN] = token
+            }
+        }
+        return token
+    }
+
+    private fun Char.isHexDigit(): Boolean =
+        this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
+
     private fun Preferences.toAppSettings(): AppSettings = AppSettings(
         baseUrl = this[Keys.BASE_URL] ?: AppSettings.DEFAULT_BASE_URL,
         apiKey = this[Keys.API_KEY] ?: "",
@@ -84,6 +107,7 @@ class SettingsRepository(context: Context) {
         shizukuEnhanced = this[Keys.SHIZUKU_ENHANCED] ?: false,
         overlayEnabled = this[Keys.OVERLAY_ENABLED] ?: true,
         lastManualPrompt = this[Keys.LAST_MANUAL_PROMPT] ?: "",
+        triggerToken = this[Keys.TRIGGER_TOKEN] ?: "",
     )
 
     private object Keys {
@@ -97,5 +121,10 @@ class SettingsRepository(context: Context) {
         val SHIZUKU_ENHANCED = booleanPreferencesKey("shizuku_enhanced")
         val OVERLAY_ENABLED = booleanPreferencesKey("overlay_enabled")
         val LAST_MANUAL_PROMPT = stringPreferencesKey("last_manual_prompt")
+        val TRIGGER_TOKEN = stringPreferencesKey("trigger_token")
+    }
+
+    private companion object {
+        const val TRIGGER_TOKEN_LENGTH = 32
     }
 }

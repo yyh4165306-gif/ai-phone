@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.yyh.aiphone.agent.AgentUiState
 import com.yyh.aiphone.agent.ApiConfig
 import com.yyh.aiphone.agent.ConnectionTestResult
 import com.yyh.aiphone.agent.OpenAiClient
@@ -83,6 +84,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     val serviceState: StateFlow<ServiceState> = TriggerAccessibilityService.state
 
+    val agentState: StateFlow<AgentUiState> = TriggerAccessibilityService.agentState
+
+    val triggerToken: StateFlow<String> = repository.triggerToken
+        .stateIn(viewModelScope, SharingStarted.Eagerly, "")
+
     private val _treeSnapshot = MutableStateFlow<String?>(null)
     val treeSnapshot: StateFlow<String?> = _treeSnapshot.asStateFlow()
 
@@ -131,6 +137,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     _settings.value = stored
                     _settingsLoaded.value = true
                 }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { repository.ensureTriggerToken() }
+                .onFailure { AppLog.w("Trigger", "生成触发 token 失败: ${it.message}") }
         }
         refreshSystemStatus()
     }
@@ -242,7 +252,64 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /**
+     * Starts the agent from the manual-test card / debug UI. Returns false and surfaces a snackbar
+     * message when the service is disconnected, the prompt is empty, or a task is already running.
+     */
+    fun runAgent(goal: String): Boolean {
+        val prompt = goal.trim()
+        if (prompt.isEmpty()) {
+            _repairMessage.value = "请先输入测试指令"
+            return false
+        }
+        val service = TriggerAccessibilityService.current()
+        if (service == null || !service.isConnected) {
+            _repairMessage.value = "无障碍服务未连接：请先在系统设置中开启 AI Phone 无障碍服务"
+            return false
+        }
+        if (!service.startAgent(prompt)) {
+            _repairMessage.value = "任务已在运行，或无障碍服务未就绪"
+            return false
+        }
+        saveManualPromptNow(prompt)
+        return true
+    }
+
+    fun pauseAgent() {
+        val service = TriggerAccessibilityService.current()
+        if (service == null || !service.isConnected) {
+            _repairMessage.value = "无障碍服务未连接"
+            return
+        }
+        service.pauseAgent()
+    }
+
+    fun resumeAgent() {
+        val service = TriggerAccessibilityService.current()
+        if (service == null || !service.isConnected) {
+            _repairMessage.value = "无障碍服务未连接"
+            return
+        }
+        service.resumeAgent()
+    }
+
+    fun stopAgent() {
+        val service = TriggerAccessibilityService.current()
+        if (service == null || !service.isConnected) {
+            _repairMessage.value = "无障碍服务未连接"
+            return
+        }
+        service.stopAgent()
+    }
+
+    fun toggleAgentPause() = pauseAgent()
+
+    fun toggleAgentResume() = resumeAgent()
+
+    fun toggleAgentStop() = stopAgent()
+
     fun captureTree() {
+
         val service = TriggerAccessibilityService.current()
         if (service == null || !service.isConnected) {
             _treeSnapshot.value = "无障碍服务未连接：请先在系统设置中开启 AI Phone 无障碍服务。"

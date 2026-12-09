@@ -14,6 +14,8 @@ data class AppSettings(
     val shizukuEnhanced: Boolean = false,
     val overlayEnabled: Boolean = true,
     val lastManualPrompt: String = "",
+    /** Random secret required by the `RUN_GOAL` broadcast. Generated on first run. */
+    val triggerToken: String = "",
 ) {
     companion object {
         const val DEFAULT_BASE_URL = "https://api.deepseek.com/v1"

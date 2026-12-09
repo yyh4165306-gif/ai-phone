@@ -12,6 +12,8 @@ import android.os.Build
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import com.yyh.aiphone.agent.AgentAction
+import com.yyh.aiphone.agent.InputEvidence
+import com.yyh.aiphone.agent.PinyinSearch
 import com.yyh.aiphone.agent.ScreenSnapshot
 import com.yyh.aiphone.agent.UiNode
 import com.yyh.aiphone.debug.AppLog
@@ -23,13 +25,25 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
+ * Result of one [AccessibilityActionExecutor.execute] call. [action] is the action actually
+ * executed: for an auto-converted search box it carries the written pinyin text.
+ */
+data class ActionExecution(
+    val success: Boolean,
+    val action: AgentAction,
+    val pinyinConverted: Boolean = false,
+    val originalText: String? = null,
+    val searchInput: Boolean = false,
+)
+
+/**
  * Executes one parsed [AgentAction] through the accessibility service. Every method is a `suspend`
  * function so the state machine can keep the UI responsive; the service itself never starts a
  * resident thread or keeps nodes after the call returns.
  */
 class AccessibilityActionExecutor(private val service: TriggerAccessibilityService) {
 
-    suspend fun execute(action: AgentAction, snapshot: ScreenSnapshot): Boolean {
+    suspend fun execute(action: AgentAction, snapshot: ScreenSnapshot): ActionExecution {
         // A tap/input is only valid while the app that produced the snapshot is still foreground.
         // Otherwise a window transition (or an overlay) could make us interact with a different app,
         // e.g. typing a WeChat message into AI Phone's own Base URL field.
@@ -39,22 +53,44 @@ class AccessibilityActionExecutor(private val service: TriggerAccessibilityServi
             action is AgentAction.Swipe
         if (needsForeground && !activePackageMatches(snapshot.packageName)) {
             AppLog.w(TAG, "动作取消：前台已不是 ${snapshot.packageName}")
-            return false
+            return ActionExecution(false, action)
         }
         return when (action) {
-            is AgentAction.Tap -> tapNode(action, snapshot)
-            is AgentAction.TapXy -> tapNormalized(action.xNorm, action.yNorm, snapshot)
-            is AgentAction.Input -> input(action, snapshot)
-            is AgentAction.Swipe -> swipe(action, snapshot)
-            AgentAction.Back -> globalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-            AgentAction.Home -> globalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-            is AgentAction.OpenApp -> openApp(action.pkg)
-            is AgentAction.Wait -> {
-                delay(action.ms.coerceIn(MIN_WAIT_MS, MAX_WAIT_MS).toLong())
-                true
+            is AgentAction.Tap -> ActionExecution(tapNode(action, snapshot), action)
+            is AgentAction.TapXy ->
+                ActionExecution(tapNormalized(action.xNorm, action.yNorm, snapshot), action)
+            is AgentAction.Input -> {
+                val outcome = input(action, snapshot)
+                ActionExecution(
+                    success = outcome.success,
+                    action = outcome.action,
+                    pinyinConverted = outcome.pinyinConverted,
+                    originalText = outcome.originalText,
+                    searchInput = outcome.searchInput,
+                )
             }
 
-            is AgentAction.AskHuman, is AgentAction.Done -> true
+            is AgentAction.Swipe -> ActionExecution(swipe(action, snapshot), action)
+            AgentAction.Back -> ActionExecution(
+                globalAction(AccessibilityService.GLOBAL_ACTION_BACK),
+                action,
+            )
+
+            AgentAction.Home -> ActionExecution(
+                globalAction(AccessibilityService.GLOBAL_ACTION_HOME),
+                action,
+            )
+
+            is AgentAction.OpenApp -> ActionExecution(openApp(action.pkg), action)
+            is AgentAction.Wait -> {
+                delay(action.ms.coerceIn(MIN_WAIT_MS, MAX_WAIT_MS).toLong())
+                ActionExecution(true, action)
+            }
+
+            is AgentAction.Choose,
+            is AgentAction.AskHuman,
+            is AgentAction.Done,
+            -> ActionExecution(true, action)
         }
     }
 
@@ -144,11 +180,11 @@ class AccessibilityActionExecutor(private val service: TriggerAccessibilityServi
     // ---------------------------------------------------------------------------------------------
     // Text input
 
-    private suspend fun input(action: AgentAction.Input, snapshot: ScreenSnapshot): Boolean {
+    private suspend fun input(action: AgentAction.Input, snapshot: ScreenSnapshot): InputOutcome {
         val target = action.id?.let { id -> snapshot.nodes.firstOrNull { it.index == id } }
         if (action.id != null && target == null) {
             AppLog.w(TAG, "输入失败：界面树里没有 id=${action.id}")
-            return false
+            return InputOutcome.failure(action)
         }
         val preferredPoint = target?.let { it.centerX to it.centerY }
         if (target != null) {
@@ -157,7 +193,7 @@ class AccessibilityActionExecutor(private val service: TriggerAccessibilityServi
                 "输入 id=${action.id} «${target.text.take(24)}» " +
                     "@(${target.centerX},${target.centerY}) len=${action.text.length}",
             )
-            if (!tapPixels(target.centerX, target.centerY)) return false
+            if (!tapPixels(target.centerX, target.centerY)) return InputOutcome.failure(action)
             delay(INPUT_FOCUS_DELAY_MS)
         }
 
@@ -166,7 +202,7 @@ class AccessibilityActionExecutor(private val service: TriggerAccessibilityServi
         }
         if (root == null) {
             AppLog.w(TAG, "输入失败：rootInActiveWindow 为空")
-            return false
+            return InputOutcome.failure(action)
         }
         try {
             val rootPackage = runCatching { root.packageName?.toString() }.getOrNull()
@@ -175,22 +211,88 @@ class AccessibilityActionExecutor(private val service: TriggerAccessibilityServi
                     TAG,
                     "输入取消：前台已从 ${snapshot.packageName} 变为 $rootPackage",
                 )
-                return false
+                return InputOutcome.failure(action)
             }
             val editable = findEditable(root, preferredPoint)
             if (editable == null) {
                 AppLog.w(TAG, "输入失败：找不到可编辑节点")
-                return false
+                return InputOutcome.failure(action)
             }
             try {
-                val ok = setText(editable, action.text)
+                // Pinyin conversion happens only after the live editable target is known. SafetyGate
+                // has already checked the original Chinese action before this method runs.
+                // Amap and similar apps often leave the live editable's text/hint/viewId empty and
+                // expose the search placeholder on a container/sibling node captured in the
+                // snapshot. Blank live fields therefore fall back to the snapshot target's fields.
+                val liveEvidence = InputEvidence(
+                    packageName = rootPackage ?: snapshot.packageName,
+                    viewId = runCatching { editable.viewIdResourceName }
+                        .getOrNull()
+                        .orEmpty(),
+                    text = runCatching { editable.text }
+                        .getOrNull()
+                        ?.toString()
+                        .orEmpty(),
+                    hint = runCatching { editable.hintText }
+                        .getOrNull()
+                        ?.toString()
+                        .orEmpty(),
+                    contentDescription = runCatching { editable.contentDescription }
+                        .getOrNull()
+                        ?.toString()
+                        .orEmpty(),
+                )
+                val targetEvidence = target?.let { node ->
+                    InputEvidence(
+                        packageName = snapshot.packageName,
+                        viewId = node.viewId,
+                        text = node.text,
+                        hint = node.hint,
+                        contentDescription = node.contentDescription,
+                    )
+                }
+                val resolution = PinyinSearch.resolveInputText(
+                    text = action.text,
+                    pinyinOverride = action.pinyin,
+                    live = liveEvidence,
+                    target = targetEvidence,
+                )
+                val actualAction = if (resolution.converted) {
+                    action.copy(text = resolution.text, pinyin = true)
+                } else {
+                    action
+                }
+                AppLog.i(
+                    TAG,
+                    "输入解析 pinyin=${resolution.converted} searchInput=${resolution.searchInput} " +
+                        "len=${resolution.text.length}",
+                )
+                val ok = setText(editable, resolution.text)
                 if (ok) delay(INPUT_SETTLE_MS)
-                return ok
+                return InputOutcome(
+                    success = ok,
+                    action = actualAction,
+                    pinyinConverted = resolution.converted,
+                    originalText = if (resolution.converted) action.text else null,
+                    searchInput = resolution.searchInput,
+                )
             } finally {
                 recycle(editable)
             }
         } finally {
             recycle(root)
+        }
+    }
+
+    private data class InputOutcome(
+        val success: Boolean,
+        val action: AgentAction.Input,
+        val pinyinConverted: Boolean = false,
+        val originalText: String? = null,
+        val searchInput: Boolean = false,
+    ) {
+        companion object {
+            fun failure(action: AgentAction.Input): InputOutcome = InputOutcome(false, action)
         }
     }
 

@@ -3,9 +3,12 @@ package com.yyh.aiphone.agent
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import com.yyh.aiphone.data.AppSettings
 import com.yyh.aiphone.data.SettingsRepository
 import com.yyh.aiphone.debug.AppLog
 import com.yyh.aiphone.service.AccessibilityActionExecutor
+import com.yyh.aiphone.service.ActionExecution
+import com.yyh.aiphone.service.ScreenshotResult
 import com.yyh.aiphone.service.TtsSpeaker
 import com.yyh.aiphone.service.TriggerAccessibilityService
 import com.yyh.aiphone.ui.OverlayMode
@@ -25,7 +28,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-enum class AgentStatus { IDLE, RUNNING, WAITING_HUMAN, DONE, ERROR }
+enum class AgentStatus { IDLE, RUNNING, WAITING_HUMAN, WAITING_CHOICE, DONE, ERROR }
 
 data class AgentUiState(
     val status: AgentStatus = AgentStatus.IDLE,
@@ -34,15 +37,16 @@ data class AgentUiState(
     val maxSteps: Int = AgentStateMachine.MAX_STEPS,
     val lastAction: String = "",
     val message: String = "",
+    val candidates: List<AgentCandidate> = emptyList(),
 )
 
 /**
  * Owns one agent run: capture → model → safety gate → action → repeat.
  *
  * The machine lives for the lifetime of the accessibility service. A run keeps its goal and step
- * history in local state while [WAITING_HUMAN], so [resume] continues from the same task instead of
- * rebuilding it. Every terminal state calls `endRun()` in a `finally` block, restoring the IDLE
- * accessibility configuration/SST even when the coroutine is cancelled.
+ * history in local state while [WAITING_HUMAN]/[WAITING_CHOICE], so continuing resumes from the same
+ * task instead of rebuilding it. Every terminal state calls `endRun()` in a `finally` block,
+ * restoring the IDLE accessibility configuration/SST even when the coroutine is cancelled.
  */
 class AgentStateMachine(
     private val service: TriggerAccessibilityService,
@@ -71,6 +75,9 @@ class AgentStateMachine(
     @Volatile
     private var resumeSignal: CompletableDeferred<Unit>? = null
 
+    @Volatile
+    private var choiceSignal: CompletableDeferred<Int>? = null
+
     private var runJob: Job? = null
 
     /**
@@ -82,10 +89,7 @@ class AgentStateMachine(
         if (destroyed || !service.isConnected) return false
         val normalized = goal.trim()
         if (normalized.isEmpty()) return false
-        if (_state.value.status == AgentStatus.RUNNING ||
-            _state.value.status == AgentStatus.WAITING_HUMAN ||
-            runJob?.isActive == true
-        ) {
+        if (isActiveStatus(_state.value.status) || runJob?.isActive == true) {
             return false
         }
         if (Looper.myLooper() != Looper.getMainLooper()) {
@@ -97,10 +101,7 @@ class AgentStateMachine(
 
     private fun startOnMain(goal: String): Boolean {
         if (destroyed) return false
-        if (_state.value.status == AgentStatus.RUNNING ||
-            _state.value.status == AgentStatus.WAITING_HUMAN ||
-            runJob?.isActive == true
-        ) {
+        if (isActiveStatus(_state.value.status) || runJob?.isActive == true) {
             return false
         }
         if (!service.beginRun()) {
@@ -125,6 +126,7 @@ class AgentStateMachine(
         stopRequested = false
         pauseRequested = false
         resumeSignal = null
+        choiceSignal = null
         updateState {
             AgentUiState(
                 status = AgentStatus.RUNNING,
@@ -175,14 +177,34 @@ class AgentStateMachine(
         AppLog.i(TAG, "Agent 继续执行")
     }
 
+    /**
+     * Selects one candidate while [AgentStatus.WAITING_CHOICE]. Out-of-range numbers and repeated
+     * taps after the first completion are ignored (debounce). This is also the future voice/ASR
+     * entry point, so no other choice path is needed.
+     */
+    fun choose(number: Int) = runOnMain {
+        if (_state.value.status != AgentStatus.WAITING_CHOICE) return@runOnMain
+        val candidates = _state.value.candidates
+        if (number !in 1..candidates.size) return@runOnMain
+        val signal = choiceSignal ?: return@runOnMain
+        if (signal.isCompleted) return@runOnMain
+        if (signal.complete(number)) {
+            AppLog.i(TAG, "选择候选 $number/${candidates.size}")
+        }
+    }
+
     fun stop() = runOnMain {
         val status = _state.value.status
-        if (status != AgentStatus.RUNNING && status != AgentStatus.WAITING_HUMAN) {
+        if (status != AgentStatus.RUNNING &&
+            status != AgentStatus.WAITING_HUMAN &&
+            status != AgentStatus.WAITING_CHOICE
+        ) {
             return@runOnMain
         }
         stopRequested = true
         pauseRequested = false
         resumeSignal?.complete(Unit)
+        choiceSignal?.complete(0)
         val job = runJob
         if (job == null || !job.isActive) {
             finishStopped()
@@ -198,6 +220,7 @@ class AgentStateMachine(
         destroyed = true
         stopRequested = true
         resumeSignal?.complete(Unit)
+        choiceSignal?.complete(0)
         runJob?.cancel()
         runJob = null
         tts.shutdown()
@@ -219,6 +242,10 @@ class AgentStateMachine(
         var forceThinking = false
         var actionFailures = 0
         var iterations = 0
+        var pendingSnapshot: ScreenSnapshot? = null
+        val visionPolicy = VisionFallbackPolicy()
+        val searchTracker = SearchContextTracker()
+        val waitGuard = ConsecutiveWaitGuard()
 
         fun endSegment() {
             val now = SystemClock.elapsedRealtime()
@@ -260,25 +287,8 @@ class AgentStateMachine(
                     return
                 }
 
-                val snapshot = service.captureSnapshot(SNAPSHOT_NODES, allowSelf = false)
-                if (snapshot == null || snapshot.nodes.isEmpty()) {
-                    finishError(
-                        "无法读取当前界面（空树）。请确认目标 App 在前台，" +
-                            "必要时关闭高级保护、启用微信兼容或 Shizuku 增强。",
-                    )
-                    return
-                }
-                if (snapshot.packageName == service.packageName) {
-                    // The debug capture path deliberately allows reading AI Phone's own settings,
-                    // but the execution loop must never tap/type into them (it could overwrite the
-                    // API config). Require the user to leave the settings screen first.
-                    finishError(
-                        "当前前台是 AI Phone 自己（设置页），已停止以避免修改配置。" +
-                            "请先打开目标 App 或回到桌面后再运行。",
-                    )
-                    return
-                }
-
+                // Read settings before capturing so an empty tree can go straight to vision with a
+                // fully validated API config (the previous order failed before reading the key).
                 val settings = settingsRepository.settings.first()
                 val config = ApiConfig(
                     baseUrl = settings.baseUrl.trim(),
@@ -293,7 +303,56 @@ class AgentStateMachine(
                     return
                 }
 
-                val tree = snapshot.formatForPrompt()
+                var snapshot = pendingSnapshot
+                    ?: service.captureSnapshot(SNAPSHOT_NODES, allowSelf = false)
+                pendingSnapshot = null
+                if (snapshot == null || snapshot.nodes.isEmpty()) {
+                    when (
+                        val vision = captureVisionSnapshot(
+                            config = config,
+                            settings = settings,
+                            trigger = VisionFallbackTrigger.EMPTY_TREE,
+                            policy = visionPolicy,
+                            preferredPackage = snapshot?.packageName,
+                        )
+                    ) {
+                        is VisionResult.Success -> {
+                            snapshot = vision.snapshot
+                            history.add(visionHistoryLine(vision.snapshot))
+                        }
+
+                        is VisionResult.Failure -> {
+                            finishError(emptyTreeMessage(vision.message))
+                            return
+                        }
+
+                        VisionResult.Disabled -> {
+                            finishError(emptyTreeMessage("视觉兜底未开启（可在设置中打开）"))
+                            return
+                        }
+
+                        VisionResult.BudgetExhausted -> {
+                            finishError(emptyTreeMessage("本次任务视觉兜底次数已用完"))
+                            return
+                        }
+                    }
+                }
+                if (snapshot.nodes.isEmpty()) {
+                    finishError(emptyTreeMessage(null))
+                    return
+                }
+                if (snapshot.packageName == service.packageName) {
+                    // The debug capture path deliberately allows reading AI Phone's own settings,
+                    // but the execution loop must never tap/type into them (it could overwrite the
+                    // API config). Require the user to leave the settings screen first.
+                    finishError(
+                        "当前前台是 AI Phone 自己（设置页），已停止以避免修改配置。" +
+                            "请先打开目标 App 或回到桌面后再运行。",
+                    )
+                    return
+                }
+
+                var tree = snapshot.formatForPrompt()
                 val sameTree = tree == lastTree
                 val previousAction = lastExecutedAction
                 val expectsChange = previousAction != null &&
@@ -305,24 +364,88 @@ class AgentStateMachine(
                 if (sameTree && expectsChange) {
                     stuckCount++
                     if (stuckCount >= STUCK_PAUSE_THRESHOLD) {
-                        endSegment()
-                        waitForHuman(
-                            "界面连续 $STUCK_PAUSE_THRESHOLD 步没有变化，可能是点击未生效或页面无响应。" +
-                                "请手动检查后点击「继续」，或终止任务。",
-                            speak = true,
-                        )
-                        segmentStart = SystemClock.elapsedRealtime()
-                        stuckCount = 0
-                        lastTree = null
-                        lastExecutedAction = null
-                        if (stopRequested) {
-                            finishStopped()
-                            return
+                        val vision = if (visionPolicy.canUse(VisionFallbackTrigger.STUCK)) {
+                            captureVisionSnapshot(
+                                config = config,
+                                settings = settings,
+                                trigger = VisionFallbackTrigger.STUCK,
+                                policy = visionPolicy,
+                                preferredPackage = snapshot.packageName,
+                            )
+                        } else {
+                            VisionResult.BudgetExhausted
                         }
-                        continue
-                    }
+                        when (vision) {
+                            is VisionResult.Success -> {
+                                history.add(visionHistoryLine(vision.snapshot))
+                                snapshot = vision.snapshot
+                                tree = snapshot.formatForPrompt()
+                                stuckCount = 0
+                                thinkingUsedForStuck = false
+                                lastTree = tree
+                                lastExecutedAction = null
+                                visionPolicy.resetStuckCycle()
+                                AppLog.i(TAG, "卡死视觉兜底成功，改用视觉树继续")
+                            }
 
-                    if (previousAction != null) {
+                            is VisionResult.Failure -> {
+                                endSegment()
+                                waitForHuman(
+                                    "界面连续 $STUCK_PAUSE_THRESHOLD 步没有变化，可能是点击未生效或页面无响应。" +
+                                        "视觉兜底失败：${vision.message}。请手动检查后点击「继续」，或终止任务。",
+                                    speak = true,
+                                )
+                                segmentStart = SystemClock.elapsedRealtime()
+                                stuckCount = 0
+                                lastTree = null
+                                lastExecutedAction = null
+                                visionPolicy.resetStuckCycle()
+                                if (stopRequested) {
+                                    finishStopped()
+                                    return
+                                }
+                                continue
+                            }
+
+                            VisionResult.Disabled -> {
+                                endSegment()
+                                waitForHuman(
+                                    "界面连续 $STUCK_PAUSE_THRESHOLD 步没有变化，可能是点击未生效或页面无响应。" +
+                                        "视觉兜底未开启。请手动检查后点击「继续」，或终止任务。",
+                                    speak = true,
+                                )
+                                segmentStart = SystemClock.elapsedRealtime()
+                                stuckCount = 0
+                                lastTree = null
+                                lastExecutedAction = null
+                                visionPolicy.resetStuckCycle()
+                                if (stopRequested) {
+                                    finishStopped()
+                                    return
+                                }
+                                continue
+                            }
+
+                            VisionResult.BudgetExhausted -> {
+                                endSegment()
+                                waitForHuman(
+                                    "界面连续 $STUCK_PAUSE_THRESHOLD 步没有变化，可能是点击未生效或页面无响应。" +
+                                        "本次任务视觉兜底次数已用完。请手动检查后点击「继续」，或终止任务。",
+                                    speak = true,
+                                )
+                                segmentStart = SystemClock.elapsedRealtime()
+                                stuckCount = 0
+                                lastTree = null
+                                lastExecutedAction = null
+                                visionPolicy.resetStuckCycle()
+                                if (stopRequested) {
+                                    finishStopped()
+                                    return
+                                }
+                                continue
+                            }
+                        }
+                    } else {
                         // The first retry repeats the gesture; the second prefers a node-level
                         // ACTION_CLICK, which works when a coordinate tap is swallowed by the app.
                         val retried = executor.retryLastAction(
@@ -352,6 +475,7 @@ class AgentStateMachine(
                 } else {
                     stuckCount = 0
                     thinkingUsedForStuck = false
+                    visionPolicy.resetStuckCycle()
                 }
                 lastTree = tree
 
@@ -382,6 +506,7 @@ class AgentStateMachine(
                             history,
                             tree,
                             stuckHint = stuckCount > 0,
+                            visionHint = snapshot.source == "vision",
                         ),
                     ),
                 )
@@ -439,15 +564,30 @@ class AgentStateMachine(
                     return
                 }
 
-                when (parsed) {
+                val activeSearch = searchTracker.active(snapshot.packageName)
+                val action = SearchChoicePromoter.promote(
+                    action = parsed,
+                    snapshot = snapshot,
+                    afterSearchInput = activeSearch != null,
+                    context = activeSearch,
+                )
+                if (action !== parsed) {
+                    AppLog.i(TAG, "搜索结果存在多个候选，自动转为 choose")
+                }
+                if (action !is AgentAction.Wait) {
+                    waitGuard.reset()
+                }
+                when (action) {
                     is AgentAction.Done -> {
-                        finishDone(parsed.summary)
+                        searchTracker.clear()
+                        finishDone(action.summary)
                         return
                     }
 
                     is AgentAction.AskHuman -> {
+                        searchTracker.clear()
                         endSegment()
-                        waitForHuman(parsed.reason, speak = true)
+                        waitForHuman(action.reason, speak = true)
                         segmentStart = SystemClock.elapsedRealtime()
                         if (stopRequested) {
                             finishStopped()
@@ -456,10 +596,110 @@ class AgentStateMachine(
                         continue
                     }
 
+                    is AgentAction.Choose -> {
+                        searchTracker.clear()
+                        val candidates = CandidateResolver.build(action.ids, snapshot)
+                        if (candidates.size < 2) {
+                            endSegment()
+                            waitForHuman(
+                                "模型请求从候选中选择，但当前界面只有 ${candidates.size} 个有效候选。" +
+                                    "请手动点击目标后点击「继续」。",
+                                speak = true,
+                            )
+                            segmentStart = SystemClock.elapsedRealtime()
+                            if (stopRequested) {
+                                finishStopped()
+                                return
+                            }
+                            continue
+                        }
+                        service.overlay?.showTaskPanel()
+                        if (service.overlay?.isVisible != true) {
+                            val message = "找到 ${candidates.size} 个候选，但悬浮层不可用，" +
+                                "无法显示选择按钮；请开启悬浮球后重试。"
+                            tts.speak("找到 ${candidates.size} 个结果，但悬浮层不可用，请开启悬浮球后重试")
+                            finishError(message)
+                            return
+                        }
+                        endSegment()
+                        val outcome = waitForChoice(
+                            reason = action.reason,
+                            candidates = candidates,
+                            goal = goal,
+                            currentStep = steps,
+                        )
+                        segmentStart = SystemClock.elapsedRealtime()
+                        when (outcome) {
+                            is ChoiceOutcome.Executed -> {
+                                steps = outcome.step
+                                lastExecutedAction = outcome.action
+                                lastTree = outcome.snapshot.formatForPrompt()
+                                if (outcome.success) {
+                                    actionFailures = 0
+                                } else {
+                                    actionFailures++
+                                    AppLog.w(TAG, "候选点击失败（连续 $actionFailures 次）: ${outcome.line}")
+                                }
+                                history.add(outcome.line)
+                                if (!outcome.success && actionFailures >= MAX_ACTION_FAILURES) {
+                                    actionFailures = 0
+                                    forceThinking = settings.autoThinkingOnStuck
+                                    endSegment()
+                                    waitForHuman(
+                                        "连续动作执行失败，请检查界面后点击「继续」重试",
+                                        speak = true,
+                                    )
+                                    segmentStart = SystemClock.elapsedRealtime()
+                                }
+                                if (stopRequested) {
+                                    finishStopped()
+                                    return
+                                }
+                                continue
+                            }
+
+                            is ChoiceOutcome.Pause -> {
+                                endSegment()
+                                waitForHuman(outcome.reason, speak = true)
+                                segmentStart = SystemClock.elapsedRealtime()
+                                if (stopRequested) {
+                                    finishStopped()
+                                    return
+                                }
+                                continue
+                            }
+
+                            is ChoiceOutcome.Fatal -> {
+                                finishError(outcome.message)
+                                return
+                            }
+
+                            ChoiceOutcome.Stopped -> {
+                                if (stopRequested) {
+                                    finishStopped()
+                                    return
+                                }
+                                continue
+                            }
+                        }
+                    }
+
                     else -> Unit
                 }
 
-                when (val gate = SafetyGate.check(parsed, snapshot, goal)) {
+                // Back/Home/OpenApp leave the search flow; a new Input will either start a fresh
+                // search context or clear it after the executor resolves the field semantics.
+                when (action) {
+                    is AgentAction.Input,
+                    is AgentAction.OpenApp,
+                    AgentAction.Back,
+                    AgentAction.Home,
+                    -> searchTracker.clear()
+
+                    else -> Unit
+                }
+
+                when (val gate = SafetyGate.check(action, snapshot, goal)) {
                     is GateResult.Pause -> {
                         endSegment()
                         waitForHuman(gate.reason, speak = true)
@@ -492,16 +732,38 @@ class AgentStateMachine(
                     // settle the gesture can still land on the touchable task panel and open
                     // settings instead of the target app.
                     delay(OVERLAY_PASSTHROUGH_SETTLE_MS)
-                    executor.execute(parsed, snapshot)
+                    executor.execute(action, snapshot)
                 } finally {
                     service.overlay?.setActionPassthrough(false)
                 }
                 steps++
-                lastExecutedAction = parsed
-                val line = historyLine(steps, parsed, snapshot, executed)
+                lastExecutedAction = executed.action
+                when {
+                    action is AgentAction.Input -> {
+                        val inputAction = executed.action as? AgentAction.Input
+                        val searchInputExecuted = executed.success &&
+                            inputAction != null &&
+                            executed.searchInput
+                        val searchQuery = inputAction?.let { executed.originalText ?: it.text }
+                        if (searchInputExecuted && searchQuery != null) {
+                            searchTracker.start(searchQuery, snapshot.packageName)
+                        } else {
+                            searchTracker.clear()
+                        }
+                    }
+
+                    action is AgentAction.Tap ||
+                        action is AgentAction.TapXy ||
+                        action is AgentAction.Swipe ||
+                        action is AgentAction.Wait -> searchTracker.consumeAction()
+
+                    else -> searchTracker.clear()
+                }
+                waitGuard.observe(action, executed.success)
+                val line = historyLine(steps, executed, snapshot)
                 history.add(line)
 
-                if (executed) {
+                if (executed.success) {
                     actionFailures = 0
                 } else {
                     actionFailures++
@@ -512,7 +774,7 @@ class AgentStateMachine(
                     it.copy(
                         step = steps,
                         lastAction = line,
-                        message = if (executed) "执行中" else "动作执行失败",
+                        message = if (executed.success) "执行中" else "动作执行失败",
                     )
                 }
                 OverlayStatusBus.appendStep(line)
@@ -522,18 +784,134 @@ class AgentStateMachine(
                     detail = line,
                 )
 
-                if (!executed && actionFailures >= MAX_ACTION_FAILURES) {
-                    actionFailures = 0
-                    forceThinking = settings.autoThinkingOnStuck
-                    endSegment()
-                    waitForHuman(
-                        "连续动作执行失败，请检查界面后点击「继续」重试",
-                        speak = true,
-                    )
-                    segmentStart = SystemClock.elapsedRealtime()
-                    if (stopRequested) {
-                        finishStopped()
-                        return
+                // Map search results can appear asynchronously after the model taps the search
+                // submit button. Wait once, then hand a fresh result tree to the next iteration so
+                // the local candidate promotion sees all branches instead of only the first one.
+                if (executed.success &&
+                    activeSearch != null &&
+                    isSearchSubmitTap(action, snapshot)
+                ) {
+                    delay(SEARCH_SETTLE_MS)
+                    val settled = service.captureSnapshot(SNAPSHOT_NODES, allowSelf = false)
+                    if (settled != null && settled.nodes.isNotEmpty()) {
+                        pendingSnapshot = settled
+                        AppLog.i(
+                            TAG,
+                            "搜索提交后等待 ${SEARCH_SETTLE_MS}ms，已刷新结果树 " +
+                                "nodes=${settled.nodes.size}",
+                        )
+                    }
+                }
+
+                if (!executed.success) {
+                    val nodeMissing = isNodeMissing(action, snapshot)
+                    var visionFailure: String? = null
+                    if (nodeMissing || actionFailures >= MAX_ACTION_FAILURES) {
+                        when (
+                            val vision = captureVisionSnapshot(
+                                config = config,
+                                settings = settings,
+                                trigger = VisionFallbackTrigger.ACTION_FAILURE,
+                                policy = visionPolicy,
+                                preferredPackage = snapshot.packageName,
+                            )
+                        ) {
+                            is VisionResult.Success -> {
+                                pendingSnapshot = vision.snapshot
+                                history.add(visionHistoryLine(vision.snapshot))
+                                actionFailures = 0
+                                forceThinking = settings.autoThinkingOnStuck
+                                AppLog.i(TAG, "动作失败视觉兜底成功，下一轮使用视觉树")
+                                continue
+                            }
+
+                            is VisionResult.Failure -> visionFailure = vision.message
+                            VisionResult.Disabled -> visionFailure = "视觉兜底未开启"
+                            VisionResult.BudgetExhausted -> visionFailure =
+                                "本次任务视觉兜底次数已用完"
+                        }
+                    }
+                    if (actionFailures >= MAX_ACTION_FAILURES) {
+                        actionFailures = 0
+                        forceThinking = settings.autoThinkingOnStuck
+                        endSegment()
+                        waitForHuman(
+                            "连续动作执行失败，请检查界面后点击「继续」重试" +
+                                visionFailureSuffix(visionFailure),
+                            speak = true,
+                        )
+                        segmentStart = SystemClock.elapsedRealtime()
+                        if (stopRequested) {
+                            finishStopped()
+                            return
+                        }
+                    }
+                }
+
+                if (waitGuard.reachedThreshold()) {
+                    waitGuard.reset()
+                    val vision = if (visionPolicy.canUse(VisionFallbackTrigger.WAIT_LOOP)) {
+                        captureVisionSnapshot(
+                            config = config,
+                            settings = settings,
+                            trigger = VisionFallbackTrigger.WAIT_LOOP,
+                            policy = visionPolicy,
+                            preferredPackage = snapshot.packageName,
+                        )
+                    } else {
+                        VisionResult.BudgetExhausted
+                    }
+                    when (vision) {
+                        is VisionResult.Success -> {
+                            pendingSnapshot = vision.snapshot
+                            history.add(visionHistoryLine(vision.snapshot))
+                            AppLog.i(TAG, "连续等待无进展，视觉兜底成功，改用视觉树继续")
+                            continue
+                        }
+
+                        is VisionResult.Failure -> {
+                            endSegment()
+                            waitForHuman(
+                                "连续等待无进展，视觉兜底失败：${vision.message}，" +
+                                    "请手动检查后继续",
+                                speak = true,
+                            )
+                            segmentStart = SystemClock.elapsedRealtime()
+                            if (stopRequested) {
+                                finishStopped()
+                                return
+                            }
+                            continue
+                        }
+
+                        VisionResult.Disabled -> {
+                            endSegment()
+                            waitForHuman(
+                                "连续等待无进展，视觉兜底未开启，请手动检查后继续",
+                                speak = true,
+                            )
+                            segmentStart = SystemClock.elapsedRealtime()
+                            if (stopRequested) {
+                                finishStopped()
+                                return
+                            }
+                            continue
+                        }
+
+                        VisionResult.BudgetExhausted -> {
+                            endSegment()
+                            waitForHuman(
+                                "连续等待无进展，本次任务视觉兜底次数已用完，" +
+                                    "请手动检查后继续",
+                                speak = true,
+                            )
+                            segmentStart = SystemClock.elapsedRealtime()
+                            if (stopRequested) {
+                                finishStopped()
+                                return
+                            }
+                            continue
+                        }
                     }
                 }
             }
@@ -557,7 +935,131 @@ class AgentStateMachine(
     }
 
     // ---------------------------------------------------------------------------------------------
-    // Human pause / terminal states
+    // Choice / human pause / terminal states
+
+    /**
+     * Shows the candidates, speaks the numbered prompt and suspends. After a valid selection it
+     * re-captures the page, relocates the chosen node, runs SafetyGate, taps, increments the step
+     * and returns the history line for the caller to append.
+     */
+    private suspend fun waitForChoice(
+        reason: String,
+        candidates: List<AgentCandidate>,
+        goal: String,
+        currentStep: Int,
+    ): ChoiceOutcome {
+        if (stopRequested) return ChoiceOutcome.Stopped
+        val signal = CompletableDeferred<Int>()
+        choiceSignal = signal
+        updateState {
+            it.copy(
+                status = AgentStatus.WAITING_CHOICE,
+                candidates = candidates,
+                message = reason.ifBlank { "请选择第几个" },
+            )
+        }
+        OverlayStatusBus.update(
+            mode = OverlayMode.WAITING_CHOICE,
+            title = "请选择 1-${candidates.size}",
+            detail = reason.ifBlank { choiceSummary(candidates) },
+        )
+        OverlayStatusBus.appendStep("候选：${choiceSummary(candidates)}")
+        service.overlay?.showTaskPanel()
+        if (service.overlay?.isVisible != true) {
+            choiceSignal = null
+            updateState {
+                it.copy(status = AgentStatus.RUNNING, candidates = emptyList())
+            }
+            tts.speak("悬浮层不可用，无法显示候选，请开启悬浮球后重试")
+            return ChoiceOutcome.Fatal(
+                "找到 ${candidates.size} 个候选，但悬浮层不可用，无法显示选择按钮；" +
+                    "请开启悬浮球后重试。",
+            )
+        }
+        tts.speak("找到 ${candidates.size} 个结果，请选择第几个：${choiceSummary(candidates)}")
+        AppLog.i(TAG, "WAITING_CHOICE reason=$reason count=${candidates.size}")
+
+        val number = try {
+            signal.await()
+        } finally {
+            if (choiceSignal === signal) choiceSignal = null
+        }
+        if (stopRequested) {
+            updateState { it.copy(candidates = emptyList()) }
+            return ChoiceOutcome.Stopped
+        }
+        val chosen = candidates.getOrNull(number - 1)
+            ?: run {
+                updateState {
+                    it.copy(status = AgentStatus.RUNNING, candidates = emptyList())
+                }
+                return ChoiceOutcome.Pause("选择无效，请重新选择")
+            }
+
+        updateState {
+            it.copy(
+                status = AgentStatus.RUNNING,
+                candidates = emptyList(),
+                message = "已选择 ${chosen.number}，正在执行",
+            )
+        }
+        OverlayStatusBus.update(
+            mode = OverlayMode.RUNNING,
+            title = "执行中 $currentStep/$MAX_STEPS",
+            detail = "已选择 ${chosen.number} ${chosen.label}",
+        )
+
+        val refreshed = service.captureSnapshot(SNAPSHOT_NODES, allowSelf = false)
+        if (refreshed == null || refreshed.nodes.isEmpty()) {
+            return ChoiceOutcome.Pause(
+                "选择后无法读取当前界面，请手动点击目标后点击「继续」。",
+            )
+        }
+        if (refreshed.packageName == service.packageName) {
+            return ChoiceOutcome.Pause(
+                "选择后前台变成了 AI Phone 设置页，请回到目标 App 后点击「继续」。",
+            )
+        }
+        val target = CandidateResolver.relocate(chosen, refreshed)
+            ?: return ChoiceOutcome.Pause(
+                "选择后界面已变化，找不到「${chosen.label.take(HISTORY_TEXT_LIMIT)}」，" +
+                    "请手动点击目标后点击「继续」。",
+            )
+        when (val gate = SafetyGate.check(AgentAction.Tap(target.index), refreshed, goal)) {
+            is GateResult.Pause -> return ChoiceOutcome.Pause(gate.reason)
+            GateResult.Allow -> Unit
+        }
+
+        val executed = try {
+            service.overlay?.setActionPassthrough(true)
+            delay(OVERLAY_PASSTHROUGH_SETTLE_MS)
+            executor.execute(AgentAction.Tap(target.index), refreshed)
+        } finally {
+            service.overlay?.setActionPassthrough(false)
+        }
+        val step = currentStep + 1
+        val line = historyChoiceLine(step, chosen, candidates.size, target, executed.success)
+        updateState {
+            it.copy(
+                step = step,
+                lastAction = line,
+                message = if (executed.success) "执行中" else "动作执行失败",
+            )
+        }
+        OverlayStatusBus.appendStep(line)
+        OverlayStatusBus.update(
+            mode = OverlayMode.RUNNING,
+            title = "执行中 $step/$MAX_STEPS",
+            detail = line,
+        )
+        return ChoiceOutcome.Executed(
+            step = step,
+            line = line,
+            action = executed.action,
+            snapshot = refreshed,
+            success = executed.success,
+        )
+    }
 
     private suspend fun waitForHuman(reason: String, speak: Boolean) {
         if (stopRequested) return
@@ -566,6 +1068,7 @@ class AgentStateMachine(
         updateState {
             it.copy(
                 status = AgentStatus.WAITING_HUMAN,
+                candidates = emptyList(),
                 message = reason,
             )
         }
@@ -607,6 +1110,7 @@ class AgentStateMachine(
                 status = AgentStatus.DONE,
                 lastAction = "done",
                 message = summary,
+                candidates = emptyList(),
             )
         }
         OverlayStatusBus.update(
@@ -623,6 +1127,7 @@ class AgentStateMachine(
             it.copy(
                 status = AgentStatus.ERROR,
                 message = message,
+                candidates = emptyList(),
             )
         }
         OverlayStatusBus.update(
@@ -640,6 +1145,7 @@ class AgentStateMachine(
             it.copy(
                 status = AgentStatus.IDLE,
                 message = "已终止",
+                candidates = emptyList(),
             )
         }
         OverlayStatusBus.update(
@@ -652,7 +1158,141 @@ class AgentStateMachine(
     }
 
     // ---------------------------------------------------------------------------------------------
+    // Vision fallback
+
+    private suspend fun captureVisionSnapshot(
+        config: ApiConfig,
+        settings: AppSettings,
+        trigger: VisionFallbackTrigger,
+        policy: VisionFallbackPolicy,
+        preferredPackage: String?,
+    ): VisionResult {
+        if (!settings.visionFallback) return VisionResult.Disabled
+        if (!policy.canUse(trigger)) return VisionResult.BudgetExhausted
+
+        val metrics = service.resources.displayMetrics
+        val width = metrics.widthPixels
+        val height = metrics.heightPixels
+        if (width <= 0 || height <= 0) {
+            return VisionResult.Failure("无法获取屏幕尺寸")
+        }
+        val packageName = preferredPackage ?: service.activePackageName()
+
+        OverlayStatusBus.update(
+            mode = OverlayMode.RUNNING,
+            title = "视觉兜底",
+            detail = "正在截屏…",
+        )
+        val shot = try {
+            val overlay = service.overlay
+            if (overlay != null) {
+                overlay.withOverlaysHidden {
+                    service.captureScreenshot(VISION_MAX_WIDTH, VISION_QUALITY)
+                }
+            } else {
+                service.captureScreenshot(VISION_MAX_WIDTH, VISION_QUALITY)
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            return VisionResult.Failure(
+                "截屏异常：${error.message ?: error.javaClass.simpleName}",
+            )
+        }
+        val screenshot = when (shot) {
+            is ScreenshotResult.Success -> shot
+            is ScreenshotResult.Failure -> return VisionResult.Failure(shot.message)
+        }
+        if (screenshot.black) {
+            // FLAG_SECURE/advanced-protection frames must never be uploaded.
+            return VisionResult.Failure(
+                "截图全黑（可能受 FLAG_SECURE/高级保护保护），视觉兜底不可用",
+            )
+        }
+
+        policy.onUsed(trigger)
+        OverlayStatusBus.update(
+            mode = OverlayMode.RUNNING,
+            title = "视觉兜底",
+            detail = "正在识别截图…",
+        )
+        // Exactly one vision request per fallback attempt. Real display metrics are used so the
+        // model's 0..999 coordinates map to the actual screen, not the scaled JPEG.
+        val result = openAiClient.describeScreenshot(
+            config = config,
+            jpeg = screenshot.jpeg,
+            width = width,
+            height = height,
+            maxTokens = VISION_MAX_TOKENS,
+        )
+        val text = result.getOrNull()?.trim().orEmpty()
+        val error = result.exceptionOrNull()
+        if (error != null) {
+            return VisionResult.Failure("视觉识别失败：${error.message ?: "未知错误"}")
+        }
+        if (text.isEmpty()) {
+            return VisionResult.Failure("视觉模型返回为空")
+        }
+        val parsed = VisionTreeParser.parse(text, width, height, packageName)
+            ?: return VisionResult.Failure("视觉模型未识别到有效界面元素")
+        OverlayStatusBus.update(
+            mode = OverlayMode.RUNNING,
+            title = "视觉兜底",
+            detail = "识别 ${parsed.nodes.size} 个元素",
+        )
+        OverlayStatusBus.appendStep(visionHistoryLine(parsed))
+        AppLog.i(TAG, "视觉兜底成功 trigger=$trigger nodes=${parsed.nodes.size}")
+        return VisionResult.Success(parsed)
+    }
+
+    private fun emptyTreeMessage(visionDetail: String?): String {
+        val base = "无法读取当前界面（空树）。请确认目标 App 在前台，" +
+            "必要时关闭高级保护、启用微信兼容或 Shizuku 增强。"
+        return if (visionDetail.isNullOrBlank()) {
+            base
+        } else {
+            "$base\n视觉兜底失败：$visionDetail"
+        }
+    }
+
+    private fun visionHistoryLine(snapshot: ScreenSnapshot): String =
+        "视觉兜底：识别 ${snapshot.nodes.size} 个元素"
+
+    private fun visionFailureSuffix(message: String?): String =
+        if (message.isNullOrBlank()) "" else "；视觉兜底失败：$message"
+
+    // ---------------------------------------------------------------------------------------------
     // Helpers
+
+    private fun isActiveStatus(status: AgentStatus): Boolean =
+        status == AgentStatus.RUNNING ||
+            status == AgentStatus.WAITING_HUMAN ||
+            status == AgentStatus.WAITING_CHOICE
+
+    private fun isNodeMissing(action: AgentAction, snapshot: ScreenSnapshot): Boolean =
+        when (action) {
+            is AgentAction.Tap -> action.id != null &&
+                snapshot.nodes.none { it.index == action.id }
+
+            is AgentAction.Input -> action.id != null &&
+                snapshot.nodes.none { it.index == action.id }
+
+            else -> false
+        }
+
+    /** True for a tap on a "搜索"/"Search" submit control in the current snapshot. */
+    private fun isSearchSubmitTap(action: AgentAction, snapshot: ScreenSnapshot): Boolean {
+        if (action !is AgentAction.Tap) return false
+        val id = action.id ?: return false
+        val label = snapshot.nodes.firstOrNull { it.index == id }?.text.orEmpty()
+        if (label.isBlank()) return false
+        return label.contains("搜索") || label.contains("search", ignoreCase = true)
+    }
+
+    private fun choiceSummary(candidates: List<AgentCandidate>): String =
+        candidates.take(CandidateResolver.MAX_CANDIDATES).joinToString("，") { candidate ->
+            "${candidate.number} ${candidate.label.replace(Regex("\\s+"), " ").take(20)}"
+        }
 
     private fun updateState(transform: (AgentUiState) -> AgentUiState) {
         _state.update(transform)
@@ -661,11 +1301,11 @@ class AgentStateMachine(
 
     private fun historyLine(
         step: Int,
-        action: AgentAction,
+        execution: ActionExecution,
         snapshot: ScreenSnapshot,
-        success: Boolean,
     ): String {
-        val status = if (success) "" else "失败 "
+        val status = if (execution.success) "" else "失败 "
+        val action = execution.action
         val body = when (action) {
             is AgentAction.Tap -> {
                 val label = action.id?.let { id ->
@@ -677,9 +1317,20 @@ class AgentStateMachine(
             is AgentAction.TapXy ->
                 "tap_xy (${action.xNorm},${action.yNorm})"
 
-            is AgentAction.Input ->
-                "input [${action.id ?: "-"}] " +
-                    "\"${action.text.replace(Regex("\\s+"), " ").take(HISTORY_TEXT_LIMIT)}\""
+            is AgentAction.Input -> {
+                val written = action.text.replace(Regex("\\s+"), " ").take(HISTORY_TEXT_LIMIT)
+                val original = execution.originalText
+                val pinyinNote = if (execution.pinyinConverted && original != null) {
+                    " (拼音，原文\"${original.replace(Regex("\\s+"), " ").take(HISTORY_TEXT_LIMIT)}\")"
+                } else {
+                    ""
+                }
+                "input [${action.id ?: "-"}] \"$written\"$pinyinNote"
+            }
+
+            is AgentAction.Choose ->
+                "choose ${action.ids.joinToString("/")} " +
+                    action.reason.replace(Regex("\\s+"), " ").take(HISTORY_TEXT_LIMIT)
 
             is AgentAction.Swipe ->
                 "swipe (${action.fromX},${action.fromY})->(${action.toX},${action.toY})"
@@ -694,12 +1345,27 @@ class AgentStateMachine(
         return "Step$step: $status$body"
     }
 
+    private fun historyChoiceLine(
+        step: Int,
+        chosen: AgentCandidate,
+        total: Int,
+        target: UiNode,
+        success: Boolean,
+    ): String {
+        val status = if (success) "" else "失败 "
+        val label = target.text.ifBlank { chosen.label }
+            .replace(Regex("\\s+"), " ")
+            .take(HISTORY_TEXT_LIMIT)
+        return "Step$step: ${status}choose ${chosen.number}/$total [id=${target.index}] $label"
+    }
+
     /** Logs action type/id only; input text and message contents stay out of logs. */
     private fun actionLogName(action: AgentAction?): String = when (action) {
         null -> "unparsed"
         is AgentAction.Tap -> "tap[id=${action.id}]"
         is AgentAction.TapXy -> "tap_xy(${action.xNorm},${action.yNorm})"
         is AgentAction.Input -> "input[id=${action.id} len=${action.text.length}]"
+        is AgentAction.Choose -> "choose(ids=${action.ids.joinToString("/")})"
         is AgentAction.Swipe -> "swipe"
         AgentAction.Back -> "back"
         AgentAction.Home -> "home"
@@ -717,6 +1383,27 @@ class AgentStateMachine(
         }
     }
 
+    private sealed interface ChoiceOutcome {
+        data class Executed(
+            val step: Int,
+            val line: String,
+            val action: AgentAction,
+            val snapshot: ScreenSnapshot,
+            val success: Boolean,
+        ) : ChoiceOutcome
+
+        data class Pause(val reason: String) : ChoiceOutcome
+        data class Fatal(val message: String) : ChoiceOutcome
+        data object Stopped : ChoiceOutcome
+    }
+
+    private sealed interface VisionResult {
+        data class Success(val snapshot: ScreenSnapshot) : VisionResult
+        data class Failure(val message: String) : VisionResult
+        data object Disabled : VisionResult
+        data object BudgetExhausted : VisionResult
+    }
+
     companion object {
         const val MAX_STEPS = 999
 
@@ -730,9 +1417,13 @@ class AgentStateMachine(
         private const val STUCK_THRESHOLD = 2
         private const val STUCK_PAUSE_THRESHOLD = 3
         private const val UI_RECHECK_MS = 700L
+        private const val SEARCH_SETTLE_MS = 900L
         private const val OVERLAY_PASSTHROUGH_SETTLE_MS = 150L
         private const val RETRY_DELAY_MS = 300L
         private const val HISTORY_TEXT_LIMIT = 40
         private const val MAX_ERROR_PREVIEW = 120
+        private const val VISION_MAX_WIDTH = 720
+        private const val VISION_QUALITY = 70
+        private const val VISION_MAX_TOKENS = 2048
     }
 }

@@ -274,7 +274,7 @@ fun SettingsScreen(
                 HorizontalDivider()
                 SwitchRow(
                     title = "视觉截图兜底",
-                    description = "无障碍树无效时，用系统无障碍截屏并发送给支持图片的模型；无需 Shizuku。仅在抓取时发生。",
+                    description = "空树、动作失败或界面连续无变化时，用系统无障碍截屏并发送给支持图片的模型；无需 Shizuku，单任务最多 4 次，仅在执行/抓取时发生。",
                     checked = settings.visionFallback,
                     onCheckedChange = viewModel::setVisionFallback,
                 )
@@ -556,14 +556,15 @@ fun SettingsScreen(
                     },
                     modifier = Modifier.fillMaxWidth(),
                     enabled = agentState.status != AgentStatus.RUNNING &&
-                        agentState.status != AgentStatus.WAITING_HUMAN,
+                        agentState.status != AgentStatus.WAITING_HUMAN &&
+                        agentState.status != AgentStatus.WAITING_CHOICE,
                 ) {
                     Text("运行测试")
                 }
 
                 val agentColor = when (agentState.status) {
                     AgentStatus.RUNNING, AgentStatus.DONE -> successColor
-                    AgentStatus.WAITING_HUMAN -> warningColor
+                    AgentStatus.WAITING_HUMAN, AgentStatus.WAITING_CHOICE -> warningColor
                     AgentStatus.ERROR -> dangerColor
                     AgentStatus.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant
                 }
@@ -571,6 +572,7 @@ fun SettingsScreen(
                     AgentStatus.IDLE -> "空闲"
                     AgentStatus.RUNNING -> "执行中"
                     AgentStatus.WAITING_HUMAN -> "等待人工确认"
+                    AgentStatus.WAITING_CHOICE -> "等待选择候选"
                     AgentStatus.DONE -> "已完成"
                     AgentStatus.ERROR -> "执行失败"
                 }
@@ -629,6 +631,38 @@ fun SettingsScreen(
                             OutlinedButton(
                                 onClick = viewModel::stopAgent,
                                 modifier = Modifier.weight(1f),
+                            ) {
+                                Text("终止")
+                            }
+                        }
+                    }
+
+                    AgentStatus.WAITING_CHOICE -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                agentState.candidates.take(4).forEach { candidate ->
+                                    Button(
+                                        onClick = {
+                                            viewModel.chooseAgentCandidate(candidate.number)
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text(
+                                            "${candidate.number} " +
+                                                candidate.label
+                                                    .replace(Regex("\\s+"), " ")
+                                                    .take(6),
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = viewModel::stopAgent,
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text("终止")
                             }

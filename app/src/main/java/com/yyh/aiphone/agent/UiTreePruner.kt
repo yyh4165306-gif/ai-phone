@@ -33,6 +33,10 @@ data class UiNode(
     val centerY: Int,
     val normX: Int,
     val normY: Int,
+    /** Extra high-signal labels kept out of the prompt but used by pinyin search matching. */
+    val hint: String = "",
+    val contentDescription: String = "",
+    val viewId: String = "",
 )
 
 /**
@@ -53,6 +57,7 @@ data class ScreenSnapshot(
     fun formatForPrompt(): String = buildString {
         append("app: ${packageName ?: "(未知)"} | screen ${width}x$height")
         if (source == "uiautomator") append(" | via uiautomator")
+        if (source == "vision") append(" | via vision")
         for (node in nodes) {
             append('\n')
             append(UiTreePruner.formatNode(node))
@@ -248,6 +253,19 @@ object UiTreePruner {
                                             centerY = centerY,
                                             normX = normalize(centerX, width),
                                             normY = normalize(centerY, height),
+                                            hint = cleanText(
+                                                runCatching { node.hintText }
+                                                    .getOrNull()
+                                                    ?.toString(),
+                                            ),
+                                            contentDescription = cleanText(
+                                                runCatching { node.contentDescription }
+                                                    .getOrNull()
+                                                    ?.toString(),
+                                            ),
+                                            viewId = runCatching { node.viewIdResourceName }
+                                                .getOrNull()
+                                                .orEmpty(),
                                         ),
                                     )
                                 }

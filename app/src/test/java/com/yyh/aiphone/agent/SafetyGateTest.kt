@@ -189,7 +189,62 @@ class SafetyGateTest {
         )
     }
 
-    private fun snapshot(vararg nodes: UiNode): ScreenSnapshot = ScreenSnapshot(
+    @Test
+    fun `vision input always pauses because password flags are unavailable`() {
+        val result = SafetyGate.check(
+            AgentAction.Input(1, "温水瓶奏奏"),
+            snapshot(
+                node(1, "搜索", editable = true),
+                source = "vision",
+            ),
+            "打开微信",
+        )
+        assertEquals(GateResult.Pause("视觉兜底无法确认输入框安全性，请人工输入"), result)
+    }
+
+    @Test
+    fun `vision tap on password or pin text pauses`() {
+        val password = SafetyGate.check(
+            AgentAction.Tap(1),
+            snapshot(node(1, "支付密码"), source = "vision"),
+            "打开微信",
+        )
+        assertTrue(password is GateResult.Pause)
+        assertTrue((password as GateResult.Pause).reason.contains("密码"))
+
+        val pin = SafetyGate.check(
+            AgentAction.TapXy(100, 100),
+            snapshot(
+                node(1, "PIN 码", left = 0, top = 0, right = 400, bottom = 200),
+                source = "vision",
+            ),
+            "打开微信",
+        )
+        assertTrue(pin is GateResult.Pause)
+    }
+
+    @Test
+    fun `vision high risk labels and normal taps keep existing behavior`() {
+        val risky = SafetyGate.check(
+            AgentAction.Tap(1),
+            snapshot(node(1, "提交订单"), source = "vision"),
+            "打开微信",
+        )
+        assertTrue(risky is GateResult.Pause)
+        assertTrue((risky as GateResult.Pause).reason.contains("提交订单"))
+
+        val normal = SafetyGate.check(
+            AgentAction.Tap(1),
+            snapshot(node(1, "张三"), source = "vision"),
+            "打开微信",
+        )
+        assertEquals(GateResult.Allow, normal)
+    }
+
+    private fun snapshot(
+        vararg nodes: UiNode,
+        source: String = "accessibility",
+    ): ScreenSnapshot = ScreenSnapshot(
         packageName = "com.tencent.mm",
         windowClassName = "android.widget.FrameLayout",
         width = screenWidth,
@@ -197,6 +252,7 @@ class SafetyGateTest {
         nodes = nodes.toList(),
         truncated = false,
         timestampMillis = 0L,
+        source = source,
     )
 
     private fun node(

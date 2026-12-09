@@ -106,6 +106,50 @@ class AgentActionTest {
     }
 
     @Test
+    fun `parses choose and deduplicates ids`() {
+        assertEquals(
+            AgentAction.Choose(listOf(3, 5), "找到多个联系人"),
+            AgentAction.parse(
+                "{\"action\":\"choose\",\"ids\":[3,5],\"reason\":\"找到多个联系人\"}",
+            ),
+        )
+        assertEquals(
+            AgentAction.Choose(listOf(3, 5), ""),
+            AgentAction.parse("{\"action\":\"choose\",\"ids\":[3,5,3,\"5\"]}"),
+        )
+        assertEquals(
+            AgentAction.Choose(listOf(2, 4, 6, 8), "选择"),
+            AgentAction.parse("{\"action\":\"choose\",\"ids\":[2,4,6,8],\"reason\":\"选择\"}"),
+        )
+    }
+
+    @Test
+    fun `choose requires two to four positive distinct ids`() {
+        assertNull(AgentAction.parse("{\"action\":\"choose\",\"ids\":[3]}"))
+        assertNull(AgentAction.parse("{\"action\":\"choose\",\"ids\":[1,2,3,4,5]}"))
+        assertNull(AgentAction.parse("{\"action\":\"choose\",\"ids\":[1,1,1]}"))
+        assertNull(AgentAction.parse("{\"action\":\"choose\",\"ids\":[0,-1,2]}"))
+        assertNull(AgentAction.parse("{\"action\":\"choose\",\"ids\":\"3,5\"}"))
+        assertNull(AgentAction.parse("{\"action\":\"choose\"}"))
+    }
+
+    @Test
+    fun `parses input pinyin override`() {
+        assertEquals(
+            AgentAction.Input(1, "温水瓶奏奏", true),
+            AgentAction.parse("{\"action\":\"input\",\"id\":1,\"text\":\"温水瓶奏奏\",\"pinyin\":true}"),
+        )
+        assertEquals(
+            AgentAction.Input(1, "你好", false),
+            AgentAction.parse("{\"action\":\"input\",\"id\":1,\"text\":\"你好\",\"pinyin\":\"false\"}"),
+        )
+        assertEquals(
+            AgentAction.Input(1, "你好", null),
+            AgentAction.parse("{\"action\":\"input\",\"id\":1,\"text\":\"你好\"}"),
+        )
+    }
+
+    @Test
     fun `returns null for malformed or unknown input`() {
         assertNull(AgentAction.parse(""))
         assertNull(AgentAction.parse("no json here"))

@@ -15,7 +15,13 @@ sealed interface AgentAction {
 
     data class Tap(val id: Int?) : AgentAction
     data class TapXy(val xNorm: Int, val yNorm: Int) : AgentAction
-    data class Input(val id: Int?, val text: String) : AgentAction
+    data class Input(
+        val id: Int?,
+        val text: String,
+        /** true forces pinyin conversion, false forbids it; null lets the executor decide. */
+        val pinyin: Boolean? = null,
+    ) : AgentAction
+    data class Choose(val ids: List<Int>, val reason: String) : AgentAction
     data class Swipe(
         val fromX: Int,
         val fromY: Int,
@@ -31,6 +37,9 @@ sealed interface AgentAction {
     data class Done(val summary: String) : AgentAction
 
     companion object {
+
+        private const val MIN_CHOICES = 2
+        private const val MAX_CHOICES = 4
 
         private val json = Json {
             ignoreUnknownKeys = true
@@ -106,7 +115,27 @@ sealed interface AgentAction {
                 "input" -> {
                     val id = root.int("id")?.takeIf { it > 0 }
                     val text = root.string("text")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-                    Input(id, text)
+                    val pinyin = when (root.string("pinyin")?.trim()?.lowercase()) {
+                        "true", "1" -> true
+                        "false", "0" -> false
+                        else -> null
+                    }
+                    Input(id, text, pinyin)
+                }
+
+                "choose" -> {
+                    val array = root["ids"] as? JsonArray ?: return null
+                    val ids = array.mapNotNull { element ->
+                        (element as? JsonPrimitive)?.contentOrNull
+                            ?.trim()
+                            ?.toIntOrNull()
+                            ?.takeIf { it > 0 }
+                    }.distinct()
+                    if (ids.size !in MIN_CHOICES..MAX_CHOICES) return null
+                    Choose(
+                        ids = ids,
+                        reason = root.string("reason")?.trim().orEmpty(),
+                    )
                 }
 
                 "swipe" -> {

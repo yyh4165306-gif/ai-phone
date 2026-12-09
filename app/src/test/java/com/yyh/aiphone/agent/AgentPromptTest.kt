@@ -15,6 +15,7 @@ class AgentPromptTest {
             "\"tap\"",
             "\"tap_xy\"",
             "\"input\"",
+            "\"choose\"",
             "\"swipe\"",
             "\"back\"",
             "\"home\"",
@@ -25,7 +26,10 @@ class AgentPromptTest {
         ).forEach { action ->
             assertTrue("missing $action", prompt.contains(action))
         }
+        assertTrue(prompt.contains("不要替用户点第一个"))
+        assertTrue(prompt.contains("程序会自动转拼音"))
         assertFalse(prompt.contains("Step"))
+        assertFalse(prompt.contains("202"))
     }
 
     @Test
@@ -57,5 +61,18 @@ class AgentPromptTest {
         )
         assertTrue(message.contains("已完成步骤：\n（无）"))
         assertTrue(message.trimEnd().endsWith("[1] 微信 (Click, 500,500)"))
+    }
+
+    @Test
+    fun `vision hint recommends tap xy without changing the static system prompt`() {
+        val message = AgentPrompt.buildUserMessage(
+            goal = "打开微信",
+            history = emptyList(),
+            tree = "app: com.tencent.mm | screen 1080x2340 | via vision\n[1] 微信 (Click, 500,500)",
+            visionHint = true,
+        )
+        assertTrue(message.contains("当前界面来自截图识别"))
+        assertTrue(message.contains("tap_xy"))
+        assertFalse(AgentPrompt.SYSTEM_PROMPT.contains("当前界面来自截图识别"))
     }
 }

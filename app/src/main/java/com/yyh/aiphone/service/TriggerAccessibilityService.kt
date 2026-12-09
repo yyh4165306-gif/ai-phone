@@ -176,6 +176,19 @@ class TriggerAccessibilityService : AccessibilityService() {
     }
 
     /**
+     * Package of the active application window, used to label a vision snapshot when the normal
+     * accessibility tree is empty. Recycles the temporary root immediately.
+     */
+    suspend fun activePackageName(): String? = withContext(Dispatchers.Main.immediate) {
+        val root = runCatching { rootInActiveWindow }.getOrNull() ?: return@withContext null
+        try {
+            root.packageName?.toString()
+        } finally {
+            runCatching { root.recycle() }
+        }
+    }
+
+    /**
      * Switches to RUNNING: all packages/windows become readable. Must be called on the main thread.
      * Idempotent when already RUNNING.
      */
@@ -347,6 +360,11 @@ class TriggerAccessibilityService : AccessibilityService() {
 
     fun stopAgent() {
         agentMachine?.stop()
+    }
+
+    /** Forwards a numbered manual choice from the panel, badge or (future) voice command. */
+    fun chooseCandidate(number: Int) {
+        agentMachine?.choose(number)
     }
 
     /**
@@ -602,6 +620,7 @@ class TriggerAccessibilityService : AccessibilityService() {
         manager.setAgentControls(
             onPause = { pauseAgent() },
             onResume = { resumeAgent() },
+            onChoose = { number -> chooseCandidate(number) },
             onStop = { stopAgent() },
         )
         overlayManager = manager

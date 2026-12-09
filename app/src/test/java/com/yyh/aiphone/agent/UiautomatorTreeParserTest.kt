@@ -25,6 +25,8 @@ class UiautomatorTreeParserTest {
         val search = snapshot.nodes[0]
         assertEquals(1, search.index)
         assertEquals("搜索", search.text)
+        assertEquals("com.tencent.mm:id/search_input", search.viewId)
+        assertTrue(search.contentDescription.isEmpty())
         assertTrue(search.clickable)
         assertFalse(search.password)
         assertEquals(
@@ -39,6 +41,8 @@ class UiautomatorTreeParserTest {
         val icon = snapshot.nodes[1]
         // Text is empty, so content-desc becomes the label.
         assertEquals("瑞幸咖啡", icon.text)
+        assertEquals("瑞幸咖啡", icon.contentDescription)
+        assertTrue(icon.viewId.isEmpty())
         assertTrue(icon.clickable)
 
         val password = snapshot.nodes[2]
@@ -163,7 +167,8 @@ class UiautomatorTreeParserTest {
                     scrollable="false" long-clickable="false" password="false" selected="false"
                     bounds="[0,0][1080,2400]">
                 <node index="0" text="搜索" class="android.widget.EditText"
-                      package="com.tencent.mm" content-desc="" checkable="false" checked="false"
+                      package="com.tencent.mm" resource-id="com.tencent.mm:id/search_input"
+                      content-desc="" checkable="false" checked="false"
                       clickable="true" enabled="true" long-clickable="false" password="false"
                       selected="false" bounds="[0,100][540,200]" />
                 <node index="1" text="" class="android.widget.Button"

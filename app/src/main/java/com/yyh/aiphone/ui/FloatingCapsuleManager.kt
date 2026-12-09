@@ -80,6 +80,9 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
 
     private var agentState: AgentUiState? = null
     private var agentControls: AgentControls? = null
+    private val candidateOverlay = CandidateOverlayManager(service) { number ->
+        service.chooseCandidate(number)
+    }
 
     private var resultView: View? = null
     private var resultParams: WindowManager.LayoutParams? = null
@@ -125,6 +128,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         if (destroyed) return
         activated = false
         cancelAutoHide()
+        candidateOverlay.hide()
         detachResult()
         detachPanel()
         detachBubble()
@@ -134,6 +138,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         if (destroyed) return
         destroyed = true
         cancelAutoHide()
+        candidateOverlay.destroy()
         detachResult()
         detachPanel()
         detachBubble()
@@ -175,7 +180,8 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         panelFlow?.text = if (recent.isEmpty()) "暂无执行流程" else recent.joinToString("\n")
 
         when (state.mode) {
-            OverlayMode.RUNNING, OverlayMode.WAITING_HUMAN -> cancelAutoHide()
+            OverlayMode.RUNNING, OverlayMode.WAITING_HUMAN, OverlayMode.WAITING_CHOICE ->
+                cancelAutoHide()
             OverlayMode.IDLE, OverlayMode.DONE, OverlayMode.ERROR ->
                 if (activated) scheduleAutoHide()
         }
@@ -210,15 +216,21 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         agentState = state
         renderAgentControls()
         panelDetail?.text = OverlayStatusBus.state.value.detail.ifBlank { state.message }
+        if (state.status == AgentStatus.WAITING_CHOICE && state.candidates.isNotEmpty()) {
+            candidateOverlay.show(state.candidates)
+        } else {
+            candidateOverlay.hide()
+        }
     }
 
     fun setAgentControls(
         onPause: () -> Unit,
         onResume: () -> Unit,
+        onChoose: (Int) -> Unit,
         onStop: () -> Unit,
     ) {
         if (destroyed) return
-        agentControls = AgentControls(onPause, onResume, onStop)
+        agentControls = AgentControls(onPause, onResume, onChoose, onStop)
         renderAgentControls()
     }
 
@@ -233,6 +245,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         updateWindowFlags(bubbleView, bubbleParams)
         updateWindowFlags(panelView, panelParams)
         updateWindowFlags(resultView, resultParams)
+        candidateOverlay.setActionPassthrough(enabled)
     }
 
     private fun updateWindowFlags(view: View?, params: WindowManager.LayoutParams?) {
@@ -248,13 +261,59 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
     }
 
     /**
+     * Hides every overlay window (bubble, panel, result and candidate badges) while a screenshot is
+     * taken for vision fallback, then restores exactly what was visible. Candidate badges are
+     * restored only if the agent is still waiting for a choice.
+     */
+    suspend fun <T> withOverlaysHidden(block: suspend () -> T): T {
+        if (destroyed) return block()
+        val targets = listOfNotNull(
+            bubbleView?.let { view -> view to bubbleParams },
+            panelView?.let { view -> view to panelParams },
+            resultView?.let { view -> view to resultParams },
+        )
+        val previousVisibility = targets.map { (view, _) -> view.visibility }
+        val previousAlpha = targets.map { (_, params) -> params?.alpha ?: 1f }
+        targets.forEach { (view, params) ->
+            view.visibility = View.GONE
+            params?.let {
+                it.alpha = 0f
+                runCatching { windowManager.updateViewLayout(view, it) }
+            }
+        }
+        candidateOverlay.hide()
+        try {
+            delay(HIDE_BEFORE_CAPTURE_MS)
+            return block()
+        } finally {
+            targets.forEachIndexed { index, (view, params) ->
+                view.visibility = previousVisibility[index]
+                params?.let {
+                    it.alpha = previousAlpha[index]
+                    runCatching { windowManager.updateViewLayout(view, it) }
+                }
+            }
+            val restoreCandidates = agentState
+                ?.takeIf { it.status == AgentStatus.WAITING_CHOICE }
+                ?.candidates
+                .orEmpty()
+            if (!destroyed && restoreCandidates.isNotEmpty()) {
+                candidateOverlay.show(restoreCandidates)
+            }
+        }
+    }
+
+    /**
      * Auto-hide is only scheduled while the overlay is loaded and no task is running. During
      * RUNNING/WAITING_HUMAN the overlay must stay visible for the stage-three execution flow.
      */
     fun scheduleAutoHide(delayMs: Long = AUTO_HIDE_MS) {
         if (!activated || destroyed) return
         val mode = OverlayStatusBus.state.value.mode
-        if (mode == OverlayMode.RUNNING || mode == OverlayMode.WAITING_HUMAN) {
+        if (mode == OverlayMode.RUNNING ||
+            mode == OverlayMode.WAITING_HUMAN ||
+            mode == OverlayMode.WAITING_CHOICE
+        ) {
             cancelAutoHide()
             return
         }
@@ -263,7 +322,10 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
             delay(delayMs)
             if (!activated || destroyed) return@launch
             val current = OverlayStatusBus.state.value.mode
-            if (current != OverlayMode.RUNNING && current != OverlayMode.WAITING_HUMAN) {
+            if (current != OverlayMode.RUNNING &&
+                current != OverlayMode.WAITING_HUMAN &&
+                current != OverlayMode.WAITING_CHOICE
+            ) {
                 hide()
             }
         }
@@ -592,6 +654,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         }
         when (state.status) {
             AgentStatus.RUNNING -> {
+                row.orientation = LinearLayout.HORIZONTAL
                 row.visibility = View.VISIBLE
                 addTaskButton(row, "暂停", primary = true) {
                     noteInteraction()
@@ -604,6 +667,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
             }
 
             AgentStatus.WAITING_HUMAN -> {
+                row.orientation = LinearLayout.HORIZONTAL
                 row.visibility = View.VISIBLE
                 addTaskButton(row, "继续", primary = true) {
                     noteInteraction()
@@ -615,25 +679,105 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
                 }
             }
 
+            AgentStatus.WAITING_CHOICE -> {
+                // Candidate labels are often long branch names; two equal-width buttons per row
+                // leave enough width for a wrapped label while keeping the panel compact.
+                row.orientation = LinearLayout.VERTICAL
+                row.visibility = View.VISIBLE
+                state.candidates.take(4).chunked(2).forEach { candidates ->
+                    val candidateRow = LinearLayout(service).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    candidates.forEach { candidate ->
+                        addTaskButton(
+                            parent = candidateRow,
+                            text = "${candidate.number} ${candidateButtonLabel(candidate.label)}",
+                            primary = true,
+                            maxLines = CANDIDATE_LABEL_MAX_LINES,
+                        ) {
+                            noteInteraction()
+                            controls.onChoose(candidate.number)
+                        }
+                    }
+                    row.addView(
+                        candidateRow,
+                        LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ).apply { bottomMargin = dp(6) },
+                    )
+                }
+                addFullWidthTaskButton(row, "终止", primary = false) {
+                    noteInteraction()
+                    controls.onStop()
+                }
+            }
+
             else -> row.visibility = View.GONE
         }
         row.requestLayout()
         panelView?.requestLayout()
+        clampPanelOnScreen()
     }
 
     private fun addTaskButton(
         parent: LinearLayout,
         text: String,
         primary: Boolean,
+        maxLines: Int? = null,
         onClick: () -> Unit,
     ) {
         val button = actionButton(text, primary, onClick)
+        if (maxLines != null) button.maxLines = maxLines
         parent.addView(
             button,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 if (parent.childCount > 0) leftMargin = dp(8)
             },
         )
+    }
+
+    private fun addFullWidthTaskButton(
+        parent: LinearLayout,
+        text: String,
+        primary: Boolean,
+        onClick: () -> Unit,
+    ) {
+        parent.addView(
+            actionButton(text, primary, onClick),
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(2) },
+        )
+    }
+
+    private fun candidateButtonLabel(label: String): String {
+        val singleLine = label.replace(Regex("\\s+"), " ").trim()
+        return if (singleLine.length > CANDIDATE_LABEL_MAX_LENGTH) {
+            singleLine.take(CANDIDATE_LABEL_MAX_LENGTH)
+        } else {
+            singleLine
+        }
+    }
+
+    /**
+     * The choice layout can make the panel taller than before. After the layout pass, move the
+     * existing panel upward if needed; no additional window or overlay is introduced.
+     */
+    private fun clampPanelOnScreen() {
+        val view = panelView ?: return
+        val params = panelParams ?: return
+        if (!panelAttached) return
+        view.post {
+            if (destroyed || !panelAttached || panelView !== view) return@post
+            val maxY = (screenHeight() - view.height).coerceAtLeast(0)
+            val clampedY = params.y.coerceIn(0, maxY)
+            if (clampedY == params.y) return@post
+            params.y = clampedY
+            runCatching { windowManager.updateViewLayout(view, params) }
+        }
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -1110,7 +1254,8 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         OverlayMode.IDLE -> if (darkMode) 0xFF7986CB.toInt() else 0xFF3F51B5.toInt()
         OverlayMode.RUNNING, OverlayMode.DONE ->
             if (darkMode) 0xFF81C784.toInt() else 0xFF2E7D32.toInt()
-        OverlayMode.WAITING_HUMAN -> if (darkMode) 0xFFFB8C00.toInt() else 0xFFE65100.toInt()
+        OverlayMode.WAITING_HUMAN, OverlayMode.WAITING_CHOICE ->
+            if (darkMode) 0xFFFB8C00.toInt() else 0xFFE65100.toInt()
         OverlayMode.ERROR -> if (darkMode) 0xFFEF5350.toInt() else 0xFFBA1A1A.toInt()
     }
 
@@ -1185,6 +1330,7 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
     private data class AgentControls(
         val onPause: () -> Unit,
         val onResume: () -> Unit,
+        val onChoose: (Int) -> Unit,
         val onStop: () -> Unit,
     )
 
@@ -1200,6 +1346,8 @@ class FloatingCapsuleManager(private val service: TriggerAccessibilityService) {
         const val KEY_BUBBLE_X = "bubble_x"
         const val KEY_BUBBLE_Y = "bubble_y"
         const val MAX_PANEL_STEPS = 6
+        const val CANDIDATE_LABEL_MAX_LENGTH = 16
+        const val CANDIDATE_LABEL_MAX_LINES = 3
         const val AUTO_HIDE_MS = 120_000L
         const val HIDE_BEFORE_SCREENSHOT_MS = 120L
         const val HIDE_BEFORE_CAPTURE_MS = 150L

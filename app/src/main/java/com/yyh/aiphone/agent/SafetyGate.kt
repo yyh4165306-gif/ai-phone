@@ -25,6 +25,7 @@ object SafetyGate {
     private val SAY_CONTENT = Regex("(?:说|回复)[：: ]*[\"“]?([^\\s，。,.!！?？]{1,100})")
     private val MESSAGE_CONTENT = Regex("消息[是为：: ]*[\"“]?([^\\s，。,.!！?？]{1,100})")
     private val CONTENT_CONTENT = Regex("内容[是为：: ]*[\"“]?([^\\s，。,.!！?？]{1,100})")
+    private val VISION_PASSWORD = Regex("密码|支付密码|\\bpin\\b", RegexOption.IGNORE_CASE)
 
     fun check(
         action: AgentAction,
@@ -33,6 +34,22 @@ object SafetyGate {
     ): GateResult {
         if (action is AgentAction.AskHuman) {
             return GateResult.Pause(action.reason)
+        }
+
+        if (snapshot.source == "vision") {
+            // A vision tree has no password/isEditable flags. Typing is never allowed there, and a
+            // tap on a password/PIN label always asks the human. Existing high-risk rules still run
+            // below, so vision can never downgrade them.
+            if (action is AgentAction.Input) {
+                return GateResult.Pause("视觉兜底无法确认输入框安全性，请人工输入")
+            }
+            val visionTarget = targetNode(action, snapshot)
+            if ((action is AgentAction.Tap || action is AgentAction.TapXy) &&
+                visionTarget != null &&
+                VISION_PASSWORD.containsMatchIn(visionTarget.text)
+            ) {
+                return GateResult.Pause("检测到密码/支付密码，请人工确认")
+            }
         }
 
         if (touchesPasswordField(action, snapshot)) {

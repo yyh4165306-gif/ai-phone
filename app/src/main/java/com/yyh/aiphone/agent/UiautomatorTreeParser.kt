@@ -119,6 +119,12 @@ object UiautomatorTreeParser {
                             centerY = centerY,
                             normX = UiTreePruner.normalize(centerX, screenWidth),
                             normY = UiTreePruner.normalize(centerY, screenHeight),
+                            // uiautomator dump has no hint attribute; content-desc/resource-id
+                            // still help the executor decide whether this is a search box.
+                            contentDescription = UiTreePruner.cleanText(
+                                element.attribute("content-desc"),
+                            ),
+                            viewId = element.attribute("resource-id"),
                         ),
                     )
                 }

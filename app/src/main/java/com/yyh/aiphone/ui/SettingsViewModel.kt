@@ -302,6 +302,16 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         service.stopAgent()
     }
 
+    /** Manual candidate choice from the settings screen (same entry as overlay badges/voice). */
+    fun chooseAgentCandidate(number: Int) {
+        val service = TriggerAccessibilityService.current()
+        if (service == null || !service.isConnected) {
+            _repairMessage.value = "无障碍服务未连接"
+            return
+        }
+        service.chooseCandidate(number)
+    }
+
     fun toggleAgentPause() = pauseAgent()
 
     fun toggleAgentResume() = resumeAgent()

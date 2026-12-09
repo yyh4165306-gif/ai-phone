@@ -52,9 +52,9 @@ jobs:
 
       - name: Compute monotonic version
         run: |
-          VC=$((200 + ${{ github.run_number }}))
+          VC=$((400 + ${{ github.run_number }}))
           echo "APP_VERSION_CODE=$VC" >> "$GITHUB_ENV"
-          echo "APP_VERSION_NAME=0.3.$VC" >> "$GITHUB_ENV"
+          echo "APP_VERSION_NAME=0.4.$VC" >> "$GITHUB_ENV"
 
       - name: Build and unit-test
         run: |

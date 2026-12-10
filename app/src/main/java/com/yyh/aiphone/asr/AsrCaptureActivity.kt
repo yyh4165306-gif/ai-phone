@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
@@ -20,8 +21,8 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
-import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -66,12 +67,14 @@ class AsrCaptureActivity : ComponentActivity() {
     private val stopRequested = AtomicBoolean(false)
 
     private lateinit var statusView: TextView
+    private lateinit var hintView: TextView
     private lateinit var partialView: TextView
     private lateinit var editText: EditText
-    private lateinit var executeButton: Button
-    private lateinit var retryButton: Button
-    private lateinit var cancelButton: Button
-    private lateinit var settingsButton: Button
+    private var orbView: VoiceOrbView? = null
+    private lateinit var executeButton: TextView
+    private lateinit var retryButton: TextView
+    private lateinit var cancelButton: TextView
+    private lateinit var settingsButton: TextView
 
     private var tts: TextToSpeech? = null
     private var ttsInitializing = false
@@ -135,6 +138,13 @@ class AsrCaptureActivity : ComponentActivity() {
         window.setGravity(Gravity.BOTTOM)
         window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
         window.setDimAmount(0f)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        window.insetsController?.setSystemBarsAppearance(
+            0,
+            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+        )
         setFinishOnTouchOutside(false)
 
         setContentView(buildLayout())
@@ -180,6 +190,7 @@ class AsrCaptureActivity : ComponentActivity() {
     override fun onDestroy() {
         destroyed = true
         AppLog.i(TAG, "语音界面销毁 published=$published requestId=$requestId")
+        orbView?.setActive(false)
         cancelPrompt()
         countdownJob?.cancel()
         countdownJob = null
@@ -205,65 +216,117 @@ class AsrCaptureActivity : ComponentActivity() {
 
     private fun buildLayout(): View {
         val root = FrameLayout(this).apply {
-            setBackgroundColor(Color.TRANSPARENT)
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(0xFF070B18.toInt(), 0xFF101A36.toInt(), 0xFF1B1236.toInt()),
+            )
         }
         root.setOnApplyWindowInsetsListener { view, insets ->
-            val bottom = insets.getInsets(WindowInsets.Type.systemBars()).bottom
-            view.setPadding(0, 0, 0, bottom)
+            val bars = insets.getInsets(WindowInsets.Type.systemBars())
+            view.setPadding(0, bars.top, 0, bars.bottom)
             insets
         }
 
-        val card = LinearLayout(this).apply {
+        val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(16), dp(20), dp(20))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(24).toFloat()
-                setColor(0xF7FFFFFF.toInt())
-            }
-            elevation = dp(12).toFloat()
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(24), dp(18), dp(24), dp(20))
         }
         root.addView(
-            card,
+            content,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply {
-                gravity = Gravity.BOTTOM
-                setMargins(dp(12), dp(12), dp(12), dp(24))
+                gravity = Gravity.CENTER
             },
         )
 
-        card.addView(
+        content.addView(
             TextView(this).apply {
-                text = "语音输入"
-                setTextColor(0xFF6B7280.toInt())
-                textSize = 13f
+                text = "AI PHONE  ·  VOICE"
+                setTextColor(0xFF7D8CB5.toInt())
+                textSize = 11f
+                letterSpacing = 0.24f
+                gravity = Gravity.CENTER
+                typeface = Typeface.DEFAULT_BOLD
+            },
+        )
+
+        val orb = VoiceOrbView(this).apply {
+            setActive(false)
+            setLevel(0f)
+        }
+        orbView = orb
+        content.addView(
+            orb,
+            LinearLayout.LayoutParams(dp(188), dp(188)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(18)
+                bottomMargin = dp(8)
             },
         )
 
         statusView = TextView(this).apply {
             text = "正在准备…"
-            setTextColor(0xFF111827.toInt())
-            textSize = 17f
+            setTextColor(Color.WHITE)
+            textSize = 30f
+            gravity = Gravity.CENTER
+            typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+            letterSpacing = 0.04f
+            setPadding(0, dp(10), 0, 0)
+        }
+        content.addView(
+            statusView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        hintView = TextView(this).apply {
+            text = "正在准备语音助手"
+            setTextColor(0xFF9AA9CB.toInt())
+            textSize = 14f
+            gravity = Gravity.CENTER
+            maxLines = 2
             setPadding(0, dp(8), 0, 0)
         }
-        card.addView(statusView)
+        content.addView(
+            hintView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
 
         partialView = TextView(this).apply {
-            setTextColor(0xFF111827.toInt())
-            textSize = 20f
+            setTextColor(0xFFF5F8FF.toInt())
+            textSize = 23f
             gravity = Gravity.CENTER
-            minHeight = dp(56)
+            minHeight = dp(82)
+            maxLines = 4
+            setLineSpacing(dp(4).toFloat(), 1.12f)
+            setPadding(dp(6), dp(12), dp(6), dp(6))
             visibility = View.GONE
         }
-        card.addView(partialView)
+        content.addView(
+            partialView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
 
         editText = EditText(this).apply {
-            setTextColor(0xFF111827.toInt())
-            textSize = 18f
+            setTextColor(Color.WHITE)
+            setHintTextColor(0xFF8391B3.toInt())
+            hint = "识别结果，可编辑"
+            textSize = 20f
             minLines = 1
             maxLines = 3
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = roundedRect(0x22FFFFFF, 20)
             visibility = View.GONE
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(
@@ -285,18 +348,31 @@ class AsrCaptureActivity : ComponentActivity() {
                 }
             })
         }
-        card.addView(editText)
+        content.addView(
+            editText,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(16) },
+        )
 
         val buttonRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(12), 0, 0)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(22), 0, 0)
         }
-        card.addView(buttonRow)
+        content.addView(
+            buttonRow,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
 
-        executeButton = makeButton("执行")
-        retryButton = makeButton("重说")
-        cancelButton = makeButton("取消")
-        settingsButton = makeButton("去设置")
+        executeButton = makeButton("执行", primary = true)
+        retryButton = makeButton("重说", primary = false)
+        cancelButton = makeButton("取消", primary = false)
+        settingsButton = makeButton("去设置", primary = false)
         addButton(buttonRow, executeButton)
         addButton(buttonRow, retryButton)
         addButton(buttonRow, cancelButton)
@@ -312,21 +388,58 @@ class AsrCaptureActivity : ComponentActivity() {
         settingsButton.visibility = View.GONE
         cancelButton.visibility = View.GONE
 
+        content.addView(
+            TextView(this).apply {
+                text = "说话结束后自动识别 · 点击下方取消返回"
+                setTextColor(0xFF6F7FA8.toInt())
+                textSize = 11f
+                gravity = Gravity.CENTER
+                setPadding(0, dp(18), 0, 0)
+            },
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
         return root
     }
 
-    private fun makeButton(label: String): Button = Button(this).apply {
+    private fun makeButton(label: String, primary: Boolean): TextView = TextView(this).apply {
         text = label
-        isAllCaps = false
+        textSize = 15f
+        gravity = Gravity.CENTER
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        setPadding(dp(12), dp(14), dp(12), dp(14))
+        minHeight = dp(52)
+        isClickable = true
+        isFocusable = true
+        background = if (primary) {
+            GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(0xFF5B7CFA.toInt(), 0xFF9B6BFF.toInt()),
+            ).apply { cornerRadius = dp(26).toFloat() }
+        } else {
+            roundedRect(0x1FFFFFFF, 26, 0x66FFFFFF)
+        }
+        setTextColor(if (primary) Color.WHITE else 0xFFDCE6FF.toInt())
     }
 
-    private fun addButton(row: LinearLayout, button: Button) {
+    private fun roundedRect(color: Int, radiusDp: Int, strokeColor: Int? = null): GradientDrawable =
+        GradientDrawable().apply {
+            cornerRadius = dp(radiusDp).toFloat()
+            setColor(color)
+            if (strokeColor != null) setStroke(dp(1), strokeColor)
+        }
+
+    private fun addButton(row: LinearLayout, button: TextView) {
         val params = LinearLayout.LayoutParams(
             0,
             ViewGroup.LayoutParams.WRAP_CONTENT,
             1f,
         )
         params.marginEnd = dp(4)
+        params.marginStart = dp(4)
         row.addView(button, params)
     }
 
@@ -352,9 +465,12 @@ class AsrCaptureActivity : ComponentActivity() {
     }
 
     private fun showListening() {
-        statusView.text = "请说"
+        statusView.text = "我在听"
+        hintView.text = "请说出你想让 AI Phone 做的事"
         partialView.visibility = View.VISIBLE
         partialView.text = ""
+        orbView?.setActive(true)
+        orbView?.setLevel(0f)
         editText.visibility = View.GONE
         executeButton.visibility = View.GONE
         retryButton.visibility = View.GONE
@@ -364,9 +480,11 @@ class AsrCaptureActivity : ComponentActivity() {
     }
 
     private fun showFinal(text: String) {
-        statusView.text = "识别完成，可直接编辑"
+        statusView.text = "识别完成"
+        hintView.text = "可直接编辑，2 秒后自动执行"
         partialView.visibility = View.GONE
         editText.visibility = View.VISIBLE
+        orbView?.setActive(false)
         setEditTextSilently(text)
         executeButton.visibility = View.VISIBLE
         retryButton.visibility = View.VISIBLE
@@ -380,8 +498,10 @@ class AsrCaptureActivity : ComponentActivity() {
         countdownJob?.cancel()
         countdownJob = null
         statusView.text = message
+        hintView.text = "点击“重说”再试一次"
         partialView.visibility = View.GONE
         editText.visibility = View.GONE
+        orbView?.setActive(false)
         executeButton.visibility = View.GONE
         retryButton.visibility = View.VISIBLE
         cancelButton.visibility = View.VISIBLE
@@ -391,9 +511,11 @@ class AsrCaptureActivity : ComponentActivity() {
 
     private fun showPermissionDenied() {
         permissionDeniedShown = true
-        statusView.text = "需要麦克风权限才能语音输入"
+        statusView.text = "需要麦克风权限"
+        hintView.text = "授权麦克风后即可使用语音输入"
         partialView.visibility = View.GONE
         editText.visibility = View.GONE
+        orbView?.setActive(false)
         executeButton.visibility = View.GONE
         retryButton.visibility = View.GONE
         settingsButton.visibility = View.VISIBLE
@@ -402,9 +524,11 @@ class AsrCaptureActivity : ComponentActivity() {
     }
 
     private fun showModelMissing() {
-        statusView.text = "语音模型未就绪，请到设置下载"
+        statusView.text = "语音模型未就绪"
+        hintView.text = "请先在设置页下载语音模型"
         partialView.visibility = View.GONE
         editText.visibility = View.GONE
+        orbView?.setActive(false)
         executeButton.visibility = View.GONE
         retryButton.visibility = View.GONE
         settingsButton.visibility = View.GONE
@@ -466,6 +590,7 @@ class AsrCaptureActivity : ComponentActivity() {
     }
 
     private fun cancelAndFinish() {
+        orbView?.setActive(false)
         cancelPrompt()
         countdownJob?.cancel()
         countdownJob = null
@@ -859,6 +984,7 @@ class AsrCaptureActivity : ComponentActivity() {
         }
 
         val now = SystemClock.elapsedRealtime()
+        orbView?.setLevel((rms * 10f).coerceIn(0f, 1f))
         if (rms >= SPEECH_RMS_THRESHOLD) {
             hasSpeech = true
             lastVoiceAt = now

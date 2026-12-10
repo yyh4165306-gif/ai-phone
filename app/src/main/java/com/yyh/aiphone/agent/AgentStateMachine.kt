@@ -3,6 +3,7 @@ package com.yyh.aiphone.agent
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import com.yyh.aiphone.AiPhoneApp
 import com.yyh.aiphone.data.AppSettings
 import com.yyh.aiphone.data.SettingsRepository
 import com.yyh.aiphone.debug.AppLog
@@ -11,6 +12,7 @@ import com.yyh.aiphone.service.ActionExecution
 import com.yyh.aiphone.service.ScreenshotResult
 import com.yyh.aiphone.service.TtsSpeaker
 import com.yyh.aiphone.service.TriggerAccessibilityService
+import com.yyh.aiphone.tts.VoiceNarration
 import com.yyh.aiphone.ui.OverlayMode
 import com.yyh.aiphone.ui.OverlayStatusBus
 import kotlinx.coroutines.CancellationException
@@ -589,6 +591,7 @@ class AgentStateMachine(
                 when (action) {
                     is AgentAction.Done -> {
                         searchTracker.clear()
+                        narrateDone(settings, action.summary)
                         finishDone(action.summary)
                         return
                     }
@@ -636,6 +639,7 @@ class AgentStateMachine(
                             candidates = candidates,
                             goal = goal,
                             currentStep = steps,
+                            settings = settings,
                         )
                         segmentStart = SystemClock.elapsedRealtime()
                         when (outcome) {
@@ -771,6 +775,9 @@ class AgentStateMachine(
                 waitGuard.observe(action, executed.success)
                 val line = historyLine(steps, executed, snapshot)
                 history.add(line)
+                if (executed.success) {
+                    narrateAction(settings, executed.action, snapshot)
+                }
 
                 if (executed.success) {
                     actionFailures = 0
@@ -965,6 +972,7 @@ class AgentStateMachine(
         candidates: List<AgentCandidate>,
         goal: String,
         currentStep: Int,
+        settings: AppSettings,
     ): ChoiceOutcome {
         if (stopRequested) return ChoiceOutcome.Stopped
         val signal = CompletableDeferred<Int>()
@@ -1070,6 +1078,9 @@ class AgentStateMachine(
             title = "执行中 $step/$MAX_STEPS",
             detail = line,
         )
+        if (executed.success) {
+            narrateAction(settings, executed.action, refreshed)
+        }
         return ChoiceOutcome.Executed(
             step = step,
             line = line,
@@ -1300,6 +1311,30 @@ class AgentStateMachine(
 
     // ---------------------------------------------------------------------------------------------
     // Helpers
+
+    /**
+     * Enqueues a short neural-TTS narration for a successfully executed action. Only runs when the
+     * user enabled narration and the on-device model is installed; [NeuralTtsPlayer.speak] never
+     * blocks, so the agent's step timing and history stay untouched.
+     */
+    private fun narrateAction(
+        settings: AppSettings,
+        action: AgentAction,
+        snapshot: ScreenSnapshot,
+    ) {
+        if (!settings.voiceNarrationEnabled) return
+        val app = service.application as? AiPhoneApp ?: return
+        if (!app.ttsModelManager.isReady()) return
+        val text = VoiceNarration.describe(action, snapshot) ?: return
+        app.neuralTts.speak(text)
+    }
+
+    private fun narrateDone(settings: AppSettings, summary: String) {
+        if (!settings.voiceNarrationEnabled) return
+        val app = service.application as? AiPhoneApp ?: return
+        if (!app.ttsModelManager.isReady()) return
+        app.neuralTts.speak(VoiceNarration.describeDone(summary))
+    }
 
     private fun isActiveStatus(status: AgentStatus): Boolean =
         status == AgentStatus.RUNNING ||

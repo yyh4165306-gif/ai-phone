@@ -35,6 +35,7 @@ import com.yyh.aiphone.service.ShizukuManager
 import com.yyh.aiphone.service.ShizukuStatus
 import com.yyh.aiphone.service.TriggerAccessibilityService
 import com.yyh.aiphone.service.WechatCompatStatus
+import com.yyh.aiphone.tts.TtsModelStatus
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -85,6 +86,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     /** App-scoped on-device ASR install state. Downloading only happens on explicit user action. */
     val asrStatus: StateFlow<AsrModelStatus> = app.asrModelManager.status
+
+    /** App-scoped on-device neural TTS install state. */
+    val ttsStatus: StateFlow<TtsModelStatus> = app.ttsModelManager.status
 
     private val _asrPermissionGranted = MutableStateFlow(hasAudioPermission())
     val asrPermissionGranted: StateFlow<Boolean> = _asrPermissionGranted.asStateFlow()
@@ -200,6 +204,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { app.asrModelManager.refresh() }
                 .onFailure { AppLog.w("AsrModel", "刷新语音模型状态失败: ${it.message}") }
+            runCatching { app.ttsModelManager.refresh() }
+                .onFailure { AppLog.w("TtsModel", "刷新 TTS 模型状态失败: ${it.message}") }
             _crashLogCount.value = CrashHandler.listCrashLogs(appContext).size
         }
     }
@@ -246,6 +252,56 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { app.asrModelManager.verify() }
                 .onFailure { AppLog.e("AsrModel", "校验语音模型失败: ${it.message}", it) }
+        }
+    }
+
+    fun downloadTtsModel() {
+        if (app.ttsModelManager.status.value.isBusy) return
+        viewModelScope.launch {
+            try {
+                app.ttsModelManager.download()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                AppLog.e("TtsModel", "下载 TTS 模型失败: ${error.message}", error)
+            }
+        }
+    }
+
+    fun cancelTtsDownload() {
+        app.ttsModelManager.cancel()
+    }
+
+    fun deleteTtsModel() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { app.ttsModelManager.delete() }
+                .onFailure { AppLog.e("TtsModel", "删除 TTS 模型失败: ${it.message}", it) }
+        }
+    }
+
+    fun verifyTtsModel() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { app.ttsModelManager.verify() }
+                .onFailure { AppLog.e("TtsModel", "校验 TTS 模型失败: ${it.message}", it) }
+        }
+    }
+
+    fun setVoiceNarrationEnabled(enabled: Boolean) {
+        persist { repository.setVoiceNarrationEnabled(enabled) }
+    }
+
+    /** User-initiated preview. Only plays when the on-device model is installed and ready. */
+    fun previewTts() {
+        viewModelScope.launch {
+            val ready = withContext(Dispatchers.IO) {
+                app.ttsModelManager.refresh()
+                app.ttsModelManager.isReady()
+            }
+            if (!ready) {
+                _repairMessage.value = "语音模型未就绪，请先下载模型"
+                return@launch
+            }
+            app.neuralTts.speak("你好，我是 AI 手机助手")
         }
     }
 

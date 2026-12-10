@@ -79,6 +79,8 @@ import com.yyh.aiphone.service.RunMode
 import com.yyh.aiphone.service.ShizukuStatus
 import com.yyh.aiphone.service.TriggerAccessibilityService
 import com.yyh.aiphone.service.WechatCompatStatus
+import com.yyh.aiphone.tts.TtsModelCatalog
+import com.yyh.aiphone.tts.TtsModelPhase
 import kotlinx.coroutines.launch
 
 @Composable
@@ -107,6 +109,7 @@ fun SettingsScreen(
     val agentState by viewModel.agentState.collectAsStateWithLifecycle()
     val triggerToken by viewModel.triggerToken.collectAsStateWithLifecycle()
     val asrStatus by viewModel.asrStatus.collectAsStateWithLifecycle()
+    val ttsStatus by viewModel.ttsStatus.collectAsStateWithLifecycle()
     val asrPermissionGranted by viewModel.asrPermissionGranted.collectAsStateWithLifecycle()
     val voiceTestText by viewModel.voiceTestText.collectAsStateWithLifecycle()
     val voiceTestError by viewModel.voiceTestError.collectAsStateWithLifecycle()
@@ -527,6 +530,126 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text("复制语音日志")
+                }
+            }
+
+            SectionCard(title = "执行语音播报（端侧神经 TTS）") {
+                val ttsPhase = ttsStatus.phase
+                val ttsBusy = ttsStatus.isBusy
+                val ttsStatusText = when (ttsPhase) {
+                    TtsModelPhase.NOT_DOWNLOADED -> "未下载"
+                    TtsModelPhase.DOWNLOADING ->
+                        "下载中 ${(ttsStatus.progress * 100).toInt()}%" +
+                            "（${formatSize(ttsStatus.downloadedBytes)} / " +
+                            "${formatSize(ttsStatus.totalBytes)}）"
+                    TtsModelPhase.VERIFYING -> "校验中…"
+                    TtsModelPhase.EXTRACTING ->
+                        if (ttsStatus.progress < 0.6f) "解压中…" else "安装中…"
+                    TtsModelPhase.READY ->
+                        "已就绪 · ${formatSize(ttsStatus.installedBytes)}"
+                    TtsModelPhase.ERROR -> ttsStatus.message ?: "出错"
+                }
+                val ttsStatusColor = when (ttsPhase) {
+                    TtsModelPhase.READY -> successColor
+                    TtsModelPhase.ERROR -> dangerColor
+                    TtsModelPhase.NOT_DOWNLOADED -> MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> warningColor
+                }
+                Text(
+                    text = "端侧语音模型：$ttsStatusText",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = ttsStatusColor,
+                )
+                if (ttsBusy) {
+                    LinearProgressIndicator(
+                        progress = { ttsStatus.progress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (ttsPhase == TtsModelPhase.ERROR && ttsStatus.message != null) {
+                    Text(
+                        text = ttsStatus.message.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = dangerColor,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = viewModel::downloadTtsModel,
+                        modifier = Modifier.weight(1f),
+                        enabled = !ttsBusy && !ttsStatus.isReady,
+                    ) {
+                        Text("下载模型（约 123MB）")
+                    }
+                    OutlinedButton(
+                        onClick = viewModel::cancelTtsDownload,
+                        modifier = Modifier.weight(1f),
+                        enabled = ttsBusy,
+                    ) {
+                        Text("取消")
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = viewModel::verifyTtsModel,
+                        modifier = Modifier.weight(1f),
+                        enabled = !ttsBusy &&
+                            (ttsStatus.isReady || ttsStatus.installedBytes > 0L),
+                    ) {
+                        Text("重新校验")
+                    }
+                    OutlinedButton(
+                        onClick = viewModel::deleteTtsModel,
+                        modifier = Modifier.weight(1f),
+                        enabled = !ttsBusy &&
+                            (ttsStatus.isReady ||
+                                ttsStatus.installedBytes > 0L ||
+                                ttsPhase == TtsModelPhase.ERROR),
+                    ) {
+                        Text("删除")
+                    }
+                }
+                Text(
+                    text = "仅在点击「下载模型」时联网，平时不下载、不更新。声学包与声码器合计约 " +
+                        "123MB，解压后约 130MB，保存在应用私有目录，可随时删除。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "来源：${TtsModelCatalog.default.displayName} · " +
+                        "${TtsModelCatalog.default.source}。" +
+                        TtsModelCatalog.default.license,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                HorizontalDivider()
+                SwitchRow(
+                    title = "执行过程语音播报",
+                    description = "仅当模型就绪时，用端侧神经 TTS 播报每一步动作；输入内容不播报。" +
+                        "安全确认与错误提示仍使用系统 TTS。",
+                    checked = settings.voiceNarrationEnabled,
+                    onCheckedChange = viewModel::setVoiceNarrationEnabled,
+                )
+                OutlinedButton(
+                    onClick = viewModel::previewTts,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = ttsStatus.isReady,
+                ) {
+                    Text("试听：你好，我是 AI 手机助手")
+                }
+                if (!ttsStatus.isReady) {
+                    Text(
+                        text = "模型就绪后才能用于步骤播报和试听；系统 TTS 仍负责安全提示。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = warningColor,
+                    )
                 }
             }
 
@@ -1269,7 +1392,15 @@ private fun StatusRow(
     }
 }
 
-private val VOICE_LOG_TAGS = setOf("BixbyTrigger", "AsrCapture", "AsrModel", "TtsVoice", "Tts")
+private val VOICE_LOG_TAGS = setOf(
+    "BixbyTrigger",
+    "AsrCapture",
+    "AsrModel",
+    "TtsVoice",
+    "Tts",
+    "TtsModel",
+    "NeuralTts",
+)
 
 private fun formatSize(bytes: Long): String = when {
     bytes <= 0L -> "0 MB"

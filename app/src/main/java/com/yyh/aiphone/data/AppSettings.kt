@@ -13,6 +13,8 @@ data class AppSettings(
     val bixbyCaptureEnabled: Boolean = true,
     val shizukuEnhanced: Boolean = false,
     val overlayEnabled: Boolean = true,
+    /** Speak step narration with the on-device neural TTS when its model is ready. */
+    val voiceNarrationEnabled: Boolean = true,
     val lastManualPrompt: String = "",
     /** Random secret required by the `RUN_GOAL` broadcast. Generated on first run. */
     val triggerToken: String = "",

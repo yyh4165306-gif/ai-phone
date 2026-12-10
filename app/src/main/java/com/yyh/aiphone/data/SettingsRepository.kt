@@ -72,6 +72,10 @@ class SettingsRepository(context: Context) {
         dataStore.edit { it[Keys.OVERLAY_ENABLED] = enabled }
     }
 
+    suspend fun setVoiceNarrationEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.VOICE_NARRATION_ENABLED] = enabled }
+    }
+
     suspend fun setLastManualPrompt(prompt: String) {
         dataStore.edit { it[Keys.LAST_MANUAL_PROMPT] = prompt }
     }
@@ -106,6 +110,7 @@ class SettingsRepository(context: Context) {
         bixbyCaptureEnabled = this[Keys.BIXBY_CAPTURE_ENABLED] ?: true,
         shizukuEnhanced = this[Keys.SHIZUKU_ENHANCED] ?: false,
         overlayEnabled = this[Keys.OVERLAY_ENABLED] ?: true,
+        voiceNarrationEnabled = this[Keys.VOICE_NARRATION_ENABLED] ?: true,
         lastManualPrompt = this[Keys.LAST_MANUAL_PROMPT] ?: "",
         triggerToken = this[Keys.TRIGGER_TOKEN] ?: "",
     )
@@ -120,6 +125,7 @@ class SettingsRepository(context: Context) {
         val BIXBY_CAPTURE_ENABLED = booleanPreferencesKey("bixby_capture_enabled")
         val SHIZUKU_ENHANCED = booleanPreferencesKey("shizuku_enhanced")
         val OVERLAY_ENABLED = booleanPreferencesKey("overlay_enabled")
+        val VOICE_NARRATION_ENABLED = booleanPreferencesKey("voice_narration_enabled")
         val LAST_MANUAL_PROMPT = stringPreferencesKey("last_manual_prompt")
         val TRIGGER_TOKEN = stringPreferencesKey("trigger_token")
     }

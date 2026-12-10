@@ -15,6 +15,7 @@ import com.yyh.aiphone.asr.VoiceSource
 import com.yyh.aiphone.asr.VoiceTriggerBus
 import com.yyh.aiphone.data.SettingsRepository
 import com.yyh.aiphone.debug.AppLog
+import com.yyh.aiphone.meeting.MeetingSessionBus
 import com.yyh.aiphone.service.RunMode
 import com.yyh.aiphone.service.TriggerAccessibilityService
 import java.util.concurrent.atomic.AtomicBoolean
@@ -248,6 +249,7 @@ class BixbyVoiceTrigger(
         val settings = runCatching { repository.settings.first() }.getOrNull()
         if (settings?.bixbyCaptureEnabled != true) return "Bixby 抢词开关关闭"
         if (!service.isConnected) return "无障碍服务未连接"
+        if (MeetingSessionBus.isActive) return "会议正在录制"
         if (TriggerAccessibilityService.state.value.mode != RunMode.IDLE) return "服务不是待机状态"
 
         val agentStatus = TriggerAccessibilityService.agentState.value.status

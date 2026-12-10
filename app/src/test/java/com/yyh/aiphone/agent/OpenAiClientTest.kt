@@ -152,6 +152,47 @@ class OpenAiClientTest {
     }
 
     @Test
+    fun `complete can reject reasoning-only responses`() = runBlocking {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody(
+                    """{"choices":[{"message":{"role":"assistant","content":"","reasoning_content":"internal reasoning"}}]}""",
+                ),
+        )
+        val result = client.complete(
+            config = config(),
+            messages = listOf(ChatMessage(role = "user", content = "summarize")),
+            maxTokens = 64,
+            thinking = false,
+            allowReasoningFallback = false,
+        )
+
+        assertTrue(result.isSuccess)
+        assertEquals("", result.getOrNull())
+    }
+
+    @Test
+    fun `complete keeps reasoning fallback enabled by default`() = runBlocking {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody(
+                    """{"choices":[{"message":{"role":"assistant","content":"","reasoning_content":"fallback text"}}]}""",
+                ),
+        )
+        val result = client.complete(
+            config = config(),
+            messages = listOf(ChatMessage(role = "user", content = "hi")),
+            maxTokens = 16,
+        )
+
+        assertEquals("fallback text", result.getOrNull())
+    }
+
+    @Test
     fun `http 2xx with empty body is still a success`() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
         val result = client.testConnection(config())

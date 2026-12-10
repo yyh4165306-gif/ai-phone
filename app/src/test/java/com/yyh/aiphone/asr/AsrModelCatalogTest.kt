@@ -35,6 +35,66 @@ class AsrModelCatalogTest {
         assertTrue(spec.license.contains("Apache"))
         assertEquals(AsrModelCatalog.streamingZipformerMultiZhHans, spec)
         assertEquals(spec, AsrModelCatalog.byId(spec.id))
+        assertEquals(AsrModelFamily.STREAMING_TRANSDUCER, spec.family)
+        assertEquals(spec, AsrModelCatalog.default)
+    }
+
+    @Test
+    fun `dialect catalog exposes fixed metadata`() {
+        val sichuan = AsrModelCatalog.sichuanParaformer
+        assertEquals(AsrModelCatalog.SICHUAN_PARAFORMER_ID, sichuan.id)
+        assertEquals(77_920_048L, sichuan.sizeBytes)
+        assertEquals(
+            "da92b3db5218c5be53aad53e57d1b6e63e7fc98a0e054fbdd6dbe18e9c6b1450",
+            sichuan.sha256,
+        )
+        assertEquals(
+            "sherpa-onnx-paraformer-zh-small-2024-03-09.tar.bz2",
+            sichuan.archiveName,
+        )
+        assertEquals(AsrModelFamily.OFFLINE_PARAFORMER, sichuan.family)
+        assertTrue(sichuan.url.endsWith("/${sichuan.archiveName}"))
+
+        val cantonese = AsrModelCatalog.cantoneseWenetSpeechYue
+        assertEquals(AsrModelCatalog.CANTONESE_WENETSPEECH_YUE_ID, cantonese.id)
+        assertEquals(117_203_117L, cantonese.sizeBytes)
+        assertEquals(
+            "8636295785a43538a1b4620f167bcb89c10ce5ebdcee61c72a388738b783f992",
+            cantonese.sha256,
+        )
+        assertEquals(
+            "sherpa-onnx-wenetspeech-yue-u2pp-conformer-ctc-zh-en-cantonese-int8-2025-09-10.tar.bz2",
+            cantonese.archiveName,
+        )
+        assertEquals(AsrModelFamily.OFFLINE_WENET_CTC, cantonese.family)
+        assertTrue(cantonese.url.endsWith("/${cantonese.archiveName}"))
+
+        assertEquals(3, AsrModelCatalog.all.size)
+        assertEquals(sichuan, AsrModelCatalog.byId(sichuan.id))
+        assertEquals(cantonese, AsrModelCatalog.byId(cantonese.id))
+    }
+
+    @Test
+    fun `offline dialect models require model int8 and tokens`() {
+        val folder = TemporaryFolder()
+        folder.create()
+        try {
+            listOf(
+                AsrModelCatalog.sichuanParaformer,
+                AsrModelCatalog.cantoneseWenetSpeechYue,
+            ).forEach { model ->
+                val dir = folder.newFolder(model.id)
+                write(dir, "tokens.txt")
+                write(dir, "model.int8.onnx")
+
+                assertTrue(model.hasRequiredFiles(dir))
+
+                assertTrue(java.io.File(dir, "model.int8.onnx").delete())
+                assertFalse(model.hasRequiredFiles(dir))
+            }
+        } finally {
+            folder.delete()
+        }
     }
 
     @Test

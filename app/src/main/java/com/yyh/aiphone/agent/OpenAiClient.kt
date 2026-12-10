@@ -99,12 +99,16 @@ class OpenAiClient(
      * Reusable completion call for later stages. When [thinking] is non-null it is sent as
      * `{"thinking":{"type":"enabled"|"disabled"}}`; if the server rejects that field with HTTP 400,
      * the request is retried once without it.
+     *
+     * [allowReasoningFallback] defaults to true for backward compatibility. Meeting summaries pass
+     * false because `reasoning_content` must never be persisted as the final Markdown summary.
      */
     suspend fun complete(
         config: ApiConfig,
         messages: List<ChatMessage>,
         maxTokens: Int = 256,
         thinking: Boolean? = null,
+        allowReasoningFallback: Boolean = true,
     ): Result<String> = withContext(Dispatchers.IO) {
         validate(config)?.let { return@withContext Result.failure(OpenAiException(it)) }
 
@@ -133,7 +137,7 @@ class OpenAiClient(
                     OpenAiException(buildHttpError(response.code, body, config.apiKey)),
                 )
             } else {
-                Result.success(parseContent(body))
+                Result.success(parseContent(body, allowReasoningFallback))
             }
         } catch (error: Exception) {
             if (error is CancellationException) throw error
@@ -330,15 +334,17 @@ class OpenAiClient(
         }
     }
 
-    private fun parseContent(body: String): String {
+    private fun parseContent(body: String, allowReasoningFallback: Boolean = true): String {
         if (body.isBlank()) return ""
         val root = runCatching { json.parseToJsonElement(body) }.getOrNull() as? JsonObject ?: return ""
         val choices = root["choices"] as? JsonArray ?: return ""
         val first = choices.firstOrNull() as? JsonObject ?: return ""
         val message = first["message"] as? JsonObject ?: return ""
         val content = (message["content"] as? JsonPrimitive)?.contentOrNull
-        return content?.takeIf { it.isNotBlank() }
-            ?: (message["reasoning_content"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val realContent = content?.takeIf { it.isNotBlank() }
+        if (realContent != null) return realContent
+        if (!allowReasoningFallback) return ""
+        return (message["reasoning_content"] as? JsonPrimitive)?.contentOrNull.orEmpty()
     }
 
     /**

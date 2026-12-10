@@ -42,6 +42,23 @@ class AsrTextNormalizerTest {
     }
 
     @Test
+    fun `meeting overload keeps long utterances past the default cap`() {
+        val text = "中".repeat(1_500)
+        val normalized = AsrTextNormalizer.normalize(text, 4_000)
+        assertEquals(1_500, normalized.length)
+        assertEquals(1_500, normalized.codePointCount(0, normalized.length))
+        assertEquals(AsrTextNormalizer.MAX_LENGTH, AsrTextNormalizer.normalize(text).length)
+    }
+
+    @Test
+    fun `custom max length still truncates and respects code points`() {
+        val text = "😀".repeat(20)
+        val normalized = AsrTextNormalizer.normalize(text, 5)
+        assertEquals(5, normalized.codePointCount(0, normalized.length))
+        assertEquals("😀".repeat(5), normalized)
+    }
+
+    @Test
     fun `blank and punctuation only are unusable`() {
         assertFalse(AsrTextNormalizer.isUsable(""))
         assertFalse(AsrTextNormalizer.isUsable("   "))

@@ -87,6 +87,7 @@ import kotlinx.coroutines.launch
 fun SettingsScreen(
     viewModel: SettingsViewModel,
     snackbarHostState: SnackbarHostState,
+    onBack: () -> Unit,
     onOpenLogs: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -189,6 +190,15 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onBack) {
+                    Text("← 返回功能中心")
+                }
+            }
+
             HeaderCard()
 
             SectionCard(title = "API 配置") {
@@ -1301,7 +1311,7 @@ private fun HeaderCard() {
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "省电型无障碍 GUI Agent · 一句话完成跨 App 操作",
+                text = "手机助手设置 · 省电型无障碍 GUI Agent",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
             )

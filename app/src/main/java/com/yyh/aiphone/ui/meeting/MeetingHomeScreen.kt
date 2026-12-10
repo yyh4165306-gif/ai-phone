@@ -1,0 +1,670 @@
+package com.yyh.aiphone.ui.meeting
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.yyh.aiphone.agent.AgentStatus
+import com.yyh.aiphone.asr.AsrModelPhase
+import com.yyh.aiphone.meeting.DiarizationModelPhase
+import com.yyh.aiphone.meeting.MeetingDialect
+import com.yyh.aiphone.meeting.MeetingForegroundService
+import com.yyh.aiphone.meeting.MeetingListEntry
+import com.yyh.aiphone.meeting.MeetingPhase
+import com.yyh.aiphone.meeting.MeetingSessionBus
+import com.yyh.aiphone.meeting.MeetingSessionState
+import com.yyh.aiphone.ui.SettingsViewModel
+import kotlinx.coroutines.launch
+
+/**
+ * Meeting entry screen: dialect/model setup, explicit downloads, start recording and recent
+ * meetings. Nothing here downloads a model or starts a service without a tap.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MeetingHomeScreen(
+    settingsViewModel: SettingsViewModel,
+    snackbarHostState: SnackbarHostState,
+    onBack: () -> Unit,
+    onOpenSession: (String?) -> Unit,
+    onOpenDetail: (String) -> Unit,
+    viewModel: MeetingHomeViewModel = viewModel(),
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val session by viewModel.session.collectAsStateWithLifecycle()
+    val meetings by viewModel.meetings.collectAsStateWithLifecycle()
+    val diarization by viewModel.diarizationStatus.collectAsStateWithLifecycle()
+    val storageStats by viewModel.storageStats.collectAsStateWithLifecycle()
+    val agentState by settingsViewModel.agentState.collectAsStateWithLifecycle()
+
+    var dialectName by rememberSaveable { mutableStateOf(MeetingDialect.MANDARIN.name) }
+    val dialect = remember(dialectName) {
+        runCatching { MeetingDialect.valueOf(dialectName) }
+            .getOrDefault(MeetingDialect.MANDARIN)
+    }
+    val modelStatusFlow = remember(dialect) { viewModel.modelStatus(dialect) }
+    val modelStatus by modelStatusFlow.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshModels()
+        viewModel.refreshStats()
+    }
+
+    val requiredPermissions = remember {
+        buildList {
+            add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+    val agentBusy = isAgentActive(agentState.status)
+    val activeSession = session?.takeIf { MeetingSessionBus.isActivePhase(it.phase) }
+
+    fun openActiveSession() {
+        onOpenSession(activeSession?.meetingId?.takeIf { it.isNotBlank() })
+    }
+
+    fun showMessage(message: String) {
+        scope.launch { snackbarHostState.showSnackbar(message) }
+    }
+
+    val startMeeting: () -> Unit = {
+        when {
+            MeetingSessionBus.isActive -> openActiveSession()
+            !modelStatus.isReady -> showMessage("请先下载${dialect.displayName}模型")
+            isAgentActive(agentState.status) ->
+                showMessage("手机助手正在执行任务，请等待任务结束后再开始会议")
+
+            else -> {
+                runCatching { MeetingForegroundService.start(context, dialect) }
+                    .onSuccess { onOpenSession(null) }
+                    .onFailure {
+                        showMessage("无法开始会议：${it.message ?: "未知错误"}")
+                    }
+            }
+        }
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        if (requiredPermissions.all { permission -> grants[permission] == true }) {
+            startMeeting()
+        } else {
+            showMessage("需要录音和通知权限才能开始会议")
+        }
+    }
+
+    val onStartClick: () -> Unit = {
+        if (MeetingSessionBus.isActive) {
+            openActiveSession()
+        } else {
+            val missing = requiredPermissions.any { permission ->
+                ContextCompat.checkSelfPermission(context, permission) !=
+                    PackageManager.PERMISSION_GRANTED
+            }
+            if (missing) {
+                permissionLauncher.launch(requiredPermissions.toTypedArray())
+            } else {
+                startMeeting()
+            }
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("会议助手") },
+                navigationIcon = {
+                    TextButton(onClick = onBack) { Text("返回") }
+                },
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (activeSession != null) {
+                ActiveSessionBanner(
+                    session = activeSession,
+                    onClick = { openActiveSession() },
+                )
+            }
+
+            MeetingSectionCard(title = "选择方言") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MeetingDialect.values().forEach { option ->
+                        FilterChip(
+                            selected = dialect == option,
+                            onClick = { dialectName = option.name },
+                            label = { Text(option.displayName) },
+                        )
+                    }
+                }
+                Text(
+                    text = "模型只在点击下载后安装，不会自动联网下载。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            MeetingModelCard(
+                dialect = dialect,
+                status = modelStatus,
+                onDownload = { viewModel.downloadModel(dialect) },
+                onCancel = { viewModel.cancelModelDownload(dialect) },
+                onVerify = { viewModel.verifyModel(dialect) },
+                onDelete = { viewModel.deleteModel(dialect) },
+            )
+
+            MeetingDiarizationCard(
+                status = diarization,
+                onDownload = viewModel::downloadDiarization,
+                onCancel = viewModel::cancelDiarizationDownload,
+                onVerify = viewModel::verifyDiarization,
+                onDelete = viewModel::deleteDiarization,
+            )
+
+            MeetingSectionCard(title = "开始记录") {
+                if (activeSession != null) {
+                    Button(
+                        onClick = { openActiveSession() },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            "会议进行中 · " +
+                                formatMeetingDuration(activeSession.elapsedMs),
+                        )
+                    }
+                    Text(
+                        text = "录音服务正在后台运行，点击返回会议控制页。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Button(
+                        onClick = onStartClick,
+                        enabled = modelStatus.isReady && !agentBusy,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            if (modelStatus.isReady) {
+                                "开始记录 · ${dialect.displayName}"
+                            } else {
+                                "开始记录（请先下载模型）"
+                            },
+                        )
+                    }
+                    if (!modelStatus.isReady) {
+                        Text(
+                            text = "请先下载${dialect.displayName}语音模型，再开始会议。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    if (agentBusy) {
+                        Text(
+                            text = "手机助手正在执行任务，需等待任务结束后才能开始会议。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Text(
+                        text = "开始时会请求录音与通知权限。录音结束后自动区分说话人并生成纪要，" +
+                            "录音过程中不显示实时转写。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            MeetingSectionCard(title = "最近会议") {
+                if (meetings.isEmpty()) {
+                    Text(
+                        text = "还没有会议记录。完成一次会议后，录音、转写和纪要会保存在这里。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    meetings.forEach { meeting ->
+                        MeetingListItem(
+                            meeting = meeting,
+                            onClick = { onOpenDetail(meeting.id) },
+                        )
+                    }
+                }
+                storageStats?.let { stats ->
+                    Text(
+                        text = "存储：${stats.meetingCount} 场 · " +
+                            "已用 ${formatMeetingSize(stats.totalBytes)} · " +
+                            "可用 ${formatMeetingSize(stats.availableBytes)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveSessionBanner(
+    session: MeetingSessionState,
+    onClick: () -> Unit,
+) {
+    ElevatedCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+        ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "会议进行中 · ${formatMeetingDuration(session.elapsedMs)}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+                Text(
+                    text = "${session.dialect.displayName} · ${meetingPhaseLabel(session.phase)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                )
+            }
+            Text(
+                text = "进入",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MeetingModelCard(
+    dialect: MeetingDialect,
+    status: com.yyh.aiphone.asr.AsrModelStatus,
+    onDownload: () -> Unit,
+    onCancel: () -> Unit,
+    onVerify: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val successColor = if (isSystemInDarkTheme()) Color(0xFF81C784) else Color(0xFF2E7D32)
+    val statusColor = when (status.phase) {
+        AsrModelPhase.READY -> successColor
+        AsrModelPhase.ERROR -> MaterialTheme.colorScheme.error
+        AsrModelPhase.DOWNLOADING,
+        AsrModelPhase.VERIFYING,
+        AsrModelPhase.EXTRACTING,
+        -> MaterialTheme.colorScheme.primary
+
+        AsrModelPhase.NOT_DOWNLOADED -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    MeetingSectionCard(title = "当前方言模型 · ${dialect.displayName}") {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StatusDot(color = statusColor)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = asrPhaseLabel(status.phase),
+                style = MaterialTheme.typography.bodyLarge,
+                color = statusColor,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = modelSizeHint(dialect),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        if (status.isBusyPhase()) {
+            LinearProgressIndicator(
+                progress = { status.progress.coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                text = status.message ?: "正在处理…",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            Text(
+                text = status.message ?: when (status.phase) {
+                    AsrModelPhase.READY ->
+                        "已安装 · ${formatMeetingSize(status.installedBytes)}"
+
+                    AsrModelPhase.ERROR -> "下载或安装失败，可重试"
+                    else -> "尚未下载，不会自动下载"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (status.phase == AsrModelPhase.ERROR) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (status.isBusyPhase()) {
+                OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f)) {
+                    Text("取消下载")
+                }
+            } else {
+                Button(
+                    onClick = onDownload,
+                    modifier = Modifier.weight(1f),
+                    enabled = status.phase != AsrModelPhase.READY,
+                ) {
+                    Text(if (status.phase == AsrModelPhase.ERROR) "重新下载" else "下载模型")
+                }
+                OutlinedButton(onClick = onVerify, modifier = Modifier.weight(1f)) {
+                    Text("重新校验")
+                }
+            }
+        }
+
+        if (dialect == MeetingDialect.MANDARIN) {
+            Text(
+                text = "普通话模型与手机助手的语音输入共享，不能在会议页删除。" +
+                    "如需管理，请到手机助手设置。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else if (status.phase == AsrModelPhase.READY ||
+            status.phase == AsrModelPhase.ERROR
+        ) {
+            TextButton(onClick = onDelete) {
+                Text("删除${dialect.displayName}模型", color = MaterialTheme.colorScheme.error)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MeetingDiarizationCard(
+    status: com.yyh.aiphone.meeting.DiarizationModelStatus,
+    onDownload: () -> Unit,
+    onCancel: () -> Unit,
+    onVerify: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val successColor = if (isSystemInDarkTheme()) Color(0xFF81C784) else Color(0xFF2E7D32)
+    val statusColor = when (status.phase) {
+        DiarizationModelPhase.READY -> successColor
+        DiarizationModelPhase.ERROR -> MaterialTheme.colorScheme.error
+        DiarizationModelPhase.DOWNLOADING,
+        DiarizationModelPhase.VERIFYING,
+        DiarizationModelPhase.EXTRACTING,
+        -> MaterialTheme.colorScheme.primary
+
+        DiarizationModelPhase.NOT_DOWNLOADED -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    MeetingSectionCard(title = "说话人分离模型") {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StatusDot(color = statusColor)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = diarizationPhaseLabel(status.phase),
+                style = MaterialTheme.typography.bodyLarge,
+                color = statusColor,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = "约 35 MB",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        if (status.isBusy) {
+            LinearProgressIndicator(
+                progress = { status.progress.coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                text = status.message ?: "正在处理…",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            Text(
+                text = status.message ?: if (status.isReady) {
+                    "已就绪 · ${formatMeetingSize(status.installedBytes)}"
+                } else {
+                    "未下载。不下载也可以录音，只是不会区分说话人。"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (status.phase == DiarizationModelPhase.ERROR) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (status.isBusy) {
+                OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f)) {
+                    Text("取消下载")
+                }
+            } else {
+                Button(
+                    onClick = onDownload,
+                    modifier = Modifier.weight(1f),
+                    enabled = !status.isReady,
+                ) {
+                    Text(if (status.phase == DiarizationModelPhase.ERROR) "重新下载" else "下载模型")
+                }
+                OutlinedButton(onClick = onVerify, modifier = Modifier.weight(1f)) {
+                    Text("校验")
+                }
+            }
+        }
+
+        if ((status.phase == DiarizationModelPhase.READY ||
+                status.phase == DiarizationModelPhase.ERROR) &&
+            !status.isBusy
+        ) {
+            TextButton(onClick = onDelete) {
+                Text("删除说话人分离模型", color = MaterialTheme.colorScheme.error)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MeetingListItem(
+    meeting: MeetingListEntry,
+    onClick: () -> Unit,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = meeting.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = meeting.dialect.displayName,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Text(
+                text = "${formatMeetingDateTime(meeting.createdAt)} · " +
+                    formatMeetingDuration(meeting.durationMs),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "${meeting.speakerCount} 位说话人",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = when {
+                        meeting.hasSummary -> "纪要已生成"
+                        meeting.phase == MeetingPhase.FINALIZING -> "正在生成纪要"
+                        meeting.phase == MeetingPhase.FAILED -> "处理失败"
+                        else -> "暂无纪要"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = when (meeting.phase) {
+                        MeetingPhase.FAILED -> MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+            meeting.summaryPreview?.let { preview ->
+                Text(
+                    text = preview,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MeetingSectionCard(
+    title: String,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            content()
+        }
+    }
+}
+
+@Composable
+private fun StatusDot(color: Color) {
+    androidx.compose.foundation.Canvas(modifier = Modifier.size(10.dp)) {
+        drawCircle(color = color)
+    }
+}
+
+private fun modelSizeHint(dialect: MeetingDialect): String = when (dialect) {
+    MeetingDialect.MANDARIN -> "约 62 MB"
+    MeetingDialect.SICHUAN -> "约 78 MB"
+    MeetingDialect.CANTONESE -> "约 117 MB"
+}
+
+private fun isAgentActive(status: AgentStatus): Boolean =
+    status == AgentStatus.RUNNING ||
+        status == AgentStatus.WAITING_HUMAN ||
+        status == AgentStatus.WAITING_CHOICE

@@ -11,6 +11,17 @@ enum class AsrModelPhase {
 }
 
 /**
+ * Runtime family of a sherpa-onnx model. The app currently only creates streaming transducers
+ * for Bixby/voice capture, but meeting transcription can also use offline Paraformer or
+ * Wenet CTC models.
+ */
+enum class AsrModelFamily {
+    STREAMING_TRANSDUCER,
+    OFFLINE_PARAFORMER,
+    OFFLINE_WENET_CTC,
+}
+
+/**
  * Observable model state. [progress] is 0..1 and is only meaningful while downloading or
  * extracting. [installedBytes] is the on-disk size of a ready model directory.
  */

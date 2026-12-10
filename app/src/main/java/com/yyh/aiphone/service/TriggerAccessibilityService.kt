@@ -15,6 +15,7 @@ import com.yyh.aiphone.agent.UiautomatorTreeParser
 import com.yyh.aiphone.agent.UiTreePruner
 import com.yyh.aiphone.data.SettingsRepository
 import com.yyh.aiphone.debug.AppLog
+import com.yyh.aiphone.meeting.MeetingSessionBus
 import com.yyh.aiphone.trigger.BixbyVoiceTrigger
 import com.yyh.aiphone.ui.FloatingCapsuleManager
 import com.yyh.aiphone.ui.OverlayMode
@@ -343,6 +344,10 @@ class TriggerAccessibilityService : AccessibilityService() {
             return false
         }
         if (goal.isBlank()) return false
+        if (MeetingSessionBus.isActive) {
+            AppLog.w(TAG, "startAgent 失败：会议正在录制")
+            return false
+        }
         if (Looper.myLooper() != Looper.getMainLooper()) {
             Handler(Looper.getMainLooper()).post { startAgentOnMain(goal) }
             return true
@@ -351,6 +356,10 @@ class TriggerAccessibilityService : AccessibilityService() {
     }
 
     private fun startAgentOnMain(goal: String): Boolean {
+        if (MeetingSessionBus.isActive) {
+            AppLog.w(TAG, "startAgent 失败：会议正在录制")
+            return false
+        }
         val machine = agentMachine ?: run {
             AppLog.w(TAG, "startAgent 失败：AgentStateMachine 未创建")
             return false

@@ -8,6 +8,10 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- On-device voice capture; requested at runtime by AsrCaptureActivity. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Meeting recording foreground service and its persistent silent notification. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- API 36+ only; ignored by older systems. Read reflectively in AdvancedProtectionHelper. -->
     <uses-permission android:name="android.permission.QUERY_ADVANCED_PROTECTION_MODE" />
     <!-- Development permission, granted once via adb or Shizuku; used only for temporary SST. -->
@@ -42,6 +46,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:theme="@style/Theme.AiPhone"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
@@ -49,6 +54,13 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Meeting recording. Microphone is held only while RECORDING; PAUSED releases it. -->
+        <service
+            android:name=".meeting.MeetingForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="microphone"
+            android:stopWithTask="false" />
 
         <!-- Transparent voice capture card. Launched in its own task by the trigger layer. -->
         <activity

@@ -80,6 +80,7 @@ class AsrCaptureActivity : ComponentActivity() {
     private var promptCallback: (() -> Unit)? = null
     private var promptTimeout: Runnable? = null
     private var promptToken = 0
+    private var neuralPromptJob: Job? = null
     private var currentUtteranceId: String? = null
     private var startDelayRunnable: Runnable? = null
 
@@ -508,13 +509,56 @@ class AsrCaptureActivity : ComponentActivity() {
     private fun speakPromptThenListen() {
         cancelPrompt()
         showListening()
-        AppLog.i(TAG, "开始播报“请说”")
         val token = ++promptToken
         promptCallback = {
             if (token == promptToken && !destroyed) {
                 scheduleStartListening()
             }
         }
+        val app = application as AiPhoneApp
+        if (app.ttsModelManager.isReady()) {
+            speakPromptWithNeuralTts(app, token)
+        } else {
+            AppLog.i(TAG, "神经 TTS 模型未就绪，使用系统 TTS 播报“请说”")
+            startSystemPromptPlayback(token)
+        }
+    }
+
+    private fun speakPromptWithNeuralTts(app: AiPhoneApp, token: Int) {
+        val startedAt = SystemClock.elapsedRealtime()
+        AppLog.i(TAG, "神经 TTS 请说开始 timeout=${NEURAL_PROMPT_TIMEOUT_MS}ms")
+        neuralPromptJob = lifecycleScope.launch {
+            val played = try {
+                app.neuralTts.speakAwait(NEURAL_PROMPT_TEXT, NEURAL_PROMPT_TIMEOUT_MS)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                AppLog.e(TAG, "神经 TTS 请说异常: ${error.message}", error)
+                false
+            }
+            if (token != promptToken || destroyed || published) {
+                AppLog.i(
+                    TAG,
+                    "忽略过期的神经 TTS 请说结果 token=$token current=$promptToken " +
+                        "destroyed=$destroyed published=$published",
+                )
+                return@launch
+            }
+            neuralPromptJob = null
+            val elapsed = SystemClock.elapsedRealtime() - startedAt
+            if (played) {
+                AppLog.i(TAG, "神经 TTS 请说完成 ${elapsed}ms")
+                completePrompt()
+            } else {
+                AppLog.w(TAG, "神经 TTS 请说失败或超时 ${elapsed}ms，回退系统 TTS")
+                startSystemPromptPlayback(token)
+            }
+        }
+    }
+
+    /** Starts the system TTS prompt and keeps [promptCallback]/[promptToken] intact. */
+    private fun startSystemPromptPlayback(token: Int) {
+        if (destroyed || token != promptToken || promptCallback == null) return
         val timeout = Runnable {
             if (token == promptToken) {
                 // Do not let a late TTS tail leak into the microphone.
@@ -522,6 +566,7 @@ class AsrCaptureActivity : ComponentActivity() {
                 completePrompt()
             }
         }
+        promptTimeout?.let { mainHandler.removeCallbacks(it) }
         promptTimeout = timeout
         mainHandler.postDelayed(timeout, PROMPT_TIMEOUT_MS)
         ensureTts()
@@ -644,6 +689,8 @@ class AsrCaptureActivity : ComponentActivity() {
 
     private fun cancelPrompt() {
         promptToken++
+        neuralPromptJob?.cancel()
+        neuralPromptJob = null
         promptCallback = null
         currentUtteranceId = null
         promptTimeout?.let { mainHandler.removeCallbacks(it) }
@@ -927,6 +974,8 @@ class AsrCaptureActivity : ComponentActivity() {
         private const val TAG = "AsrCapture"
         private const val STATE_PERMISSION_REQUESTED = "permission_requested"
         private const val PROMPT_TIMEOUT_MS = 2500L
+        private const val NEURAL_PROMPT_TEXT = "请说"
+        private const val NEURAL_PROMPT_TIMEOUT_MS = 8000L
         private const val PROMPT_TO_MIC_DELAY_MS = 200L
         private const val MAX_RECORD_MS = 8000L
         private const val NO_SPEECH_TIMEOUT_MS = 5000L

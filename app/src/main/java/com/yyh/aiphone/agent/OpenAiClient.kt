@@ -59,6 +59,22 @@ class OpenAiClient(
     private val logger: (String) -> Unit = {},
 ) {
 
+    /**
+     * Returns a client that shares this client's connection pool and JSON/logger setup but uses a
+     * longer read timeout. Meeting minutes are a single long non-streaming completion and can
+     * exceed the 45 s timeout that keeps interactive agent steps responsive.
+     */
+    fun withReadTimeout(seconds: Long): OpenAiClient {
+        require(seconds > 0L) { "read timeout must be positive" }
+        return OpenAiClient(
+            httpClient = httpClient.newBuilder()
+                .readTimeout(seconds, TimeUnit.SECONDS)
+                .build(),
+            json = json,
+            logger = logger,
+        )
+    }
+
     suspend fun testConnection(config: ApiConfig): ConnectionTestResult = withContext(Dispatchers.IO) {
         validate(config)?.let { return@withContext ConnectionTestResult.Failure(it) }
 

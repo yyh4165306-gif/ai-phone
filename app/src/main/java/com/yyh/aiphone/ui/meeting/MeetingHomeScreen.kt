@@ -210,6 +210,14 @@ fun MeetingHomeScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (dialect == MeetingDialect.SICHUAN) {
+                    Text(
+                        text = "四川话采用独立中文 Paraformer 兼容模型，对四川口音普通话效果较好；" +
+                            "纯方言词汇可能识别有限。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
             MeetingModelCard(

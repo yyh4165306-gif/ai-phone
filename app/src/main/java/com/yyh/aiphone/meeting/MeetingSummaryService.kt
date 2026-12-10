@@ -54,13 +54,15 @@ class MeetingSummaryService(
                 content = buildUserPrompt(meta, segments, speakers),
             ),
         )
-        val completion = openAiClient.complete(
-            config = config,
-            messages = messages,
-            maxTokens = MAX_SUMMARY_TOKENS,
-            thinking = false,
-            allowReasoningFallback = false,
-        )
+        val completion = openAiClient
+            .withReadTimeout(SUMMARY_READ_TIMEOUT_SECONDS)
+            .complete(
+                config = config,
+                messages = messages,
+                maxTokens = MAX_SUMMARY_TOKENS,
+                thinking = false,
+                allowReasoningFallback = false,
+            )
         val raw = completion.getOrElse { error ->
             return SummaryResult.Failed(error.message ?: "生成会议纪要失败")
         }
@@ -91,6 +93,9 @@ class MeetingSummaryService(
         const val MAX_SUMMARY_TOKENS: Int = 2_048
         const val MAX_TRANSCRIPT_CHARS: Int = 16_000
         const val DEFAULT_SPEAKER_NAME: String = "说话人1"
+
+        /** Long non-streaming completion; the agent's 45 s timeout is too short for minutes. */
+        const val SUMMARY_READ_TIMEOUT_SECONDS: Long = 120L
 
         /** Static prefix: no timestamps or dynamic values, so it can be prefix-cached. */
         val SYSTEM_PROMPT: String = """

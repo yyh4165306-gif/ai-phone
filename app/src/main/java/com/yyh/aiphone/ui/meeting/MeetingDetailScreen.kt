@@ -582,6 +582,8 @@ private fun FilesTab(
     onDeleteAudio: () -> Unit,
     onDeleteMeeting: () -> Unit,
 ) {
+    // Deleting the WAV or directory while the processor is reading it would corrupt the meeting.
+    val busy = MeetingSessionBus.isActivePhase(meta.phase)
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -604,11 +606,15 @@ private fun FilesTab(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    OutlinedButton(onClick = onDeleteAudio) {
+                    OutlinedButton(onClick = onDeleteAudio, enabled = !busy) {
                         Text("删除音频")
                     }
                     Text(
-                        text = "只删除录音文件，转写和纪要会保留。",
+                        text = if (busy) {
+                            "会议仍在录制或整理，结束后才能删除音频。"
+                        } else {
+                            "只删除录音文件，转写和纪要会保留。"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -644,12 +650,19 @@ private fun FilesTab(
                 )
                 Button(
                     onClick = onDeleteMeeting,
-                    enabled = !deleting,
+                    enabled = !deleting && !busy,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
                     ),
                 ) {
                     Text(if (deleting) "正在删除…" else "删除整场会议")
+                }
+                if (busy) {
+                    Text(
+                        text = "会议仍在录制或整理，结束后才能删除整场会议。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
                 }
             }
         }

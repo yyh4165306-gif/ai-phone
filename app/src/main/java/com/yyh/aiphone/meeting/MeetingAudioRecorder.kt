@@ -5,9 +5,13 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.SystemClock
+import com.yyh.aiphone.debug.AppLog
 import java.io.File
 import java.io.IOException
+import kotlin.math.abs
+import kotlin.math.log10
 import kotlin.math.max
+import kotlin.math.sqrt
 
 /**
  * Records a meeting to a 16 kHz mono PCM16 WAV file.
@@ -191,6 +195,11 @@ class MeetingAudioRecorder(
 
         audioRecord = record
         capturing = true
+        AppLog.i(
+            TAG,
+            "麦克风已启动 source=VOICE_RECOGNITION sampleRate=$SAMPLE_RATE " +
+                "channels=1 minBuffer=$minBufferBytes buffer=$bufferBytes",
+        )
         val thread = Thread({ captureLoop(record, activeWriter) }, THREAD_NAME).apply {
             isDaemon = true
         }
@@ -201,12 +210,29 @@ class MeetingAudioRecorder(
     private fun captureLoop(record: AudioRecord, activeWriter: WavFileWriter) {
         val buffer = ShortArray(CAPTURE_BUFFER_SHORTS)
         var lastFlushAt = SystemClock.elapsedRealtime()
+        var levelWindowStart = lastFlushAt
+        var levelSamples = 0L
+        var levelSumSquares = 0.0
+        var levelPeak = 0f
         try {
             while (capturing) {
                 val read = record.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING)
                 if (read > 0) {
                     activeWriter.writeShorts(buffer, 0, read)
+                    for (index in 0 until read) {
+                        val sample = buffer[index] / 32768f
+                        levelSumSquares += sample * sample
+                        levelPeak = max(levelPeak, abs(sample))
+                        levelSamples++
+                    }
                     val now = SystemClock.elapsedRealtime()
+                    if (now - levelWindowStart >= LEVEL_LOG_INTERVAL_MS) {
+                        logLevel(levelSamples, levelSumSquares, levelPeak)
+                        levelWindowStart = now
+                        levelSamples = 0L
+                        levelSumSquares = 0.0
+                        levelPeak = 0f
+                    }
                     if (now - lastFlushAt >= FLUSH_INTERVAL_MS) {
                         activeWriter.flush()
                         lastFlushAt = now
@@ -231,6 +257,25 @@ class MeetingAudioRecorder(
         }
     }
 
+    /** Periodic, text-free audio diagnostics so a silent/failed microphone is visible in logs. */
+    private fun logLevel(samples: Long, sumSquares: Double, peak: Float) {
+        if (samples <= 0L) return
+        val rms = sqrt(sumSquares / samples)
+        val dbfs = if (rms > 0.0) (20.0 * log10(rms)).toInt() else -120
+        AppLog.i(
+            TAG,
+            "音频电平 rms=${formatLevel(rms)} peak=${formatLevel(peak)} " +
+                "dbfs=$dbfs samples=$samples" +
+                if (peak < SILENCE_PEAK) "（接近静音，请检查麦克风占用/权限）" else "",
+        )
+    }
+
+    private fun formatLevel(value: Float): String =
+        String.format(java.util.Locale.US, "%.4f", value)
+
+    private fun formatLevel(value: Double): String =
+        String.format(java.util.Locale.US, "%.4f", value)
+
     private fun stopCapture(record: AudioRecord?, thread: Thread?) {
         if (record != null) {
             runCatching { record.stop() }
@@ -245,7 +290,10 @@ class MeetingAudioRecorder(
         private const val CAPTURE_BUFFER_SHORTS = 3_200 // 100 ms at 16 kHz
         private const val MIN_AUDIO_BUFFER_BYTES = 32_000
         private const val FLUSH_INTERVAL_MS = 1_000L
+        private const val LEVEL_LOG_INTERVAL_MS = 15_000L
+        private const val SILENCE_PEAK = 0.001f
         private const val CAPTURE_JOIN_TIMEOUT_MS = 3_000L
         private const val THREAD_NAME = "MeetingAudioRecorder"
+        private const val TAG = "MeetingRecorder"
     }
 }

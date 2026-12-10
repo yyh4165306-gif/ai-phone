@@ -7,6 +7,7 @@ import com.yyh.aiphone.AiPhoneApp
 import com.yyh.aiphone.debug.AppLog
 import com.yyh.aiphone.meeting.MeetingMeta
 import com.yyh.aiphone.meeting.MeetingRepository
+import com.yyh.aiphone.meeting.MeetingSessionBus
 import com.yyh.aiphone.meeting.MeetingTranscript
 import com.yyh.aiphone.meeting.SummaryResult
 import kotlinx.coroutines.Dispatchers
@@ -87,6 +88,10 @@ class MeetingDetailViewModel(application: Application) : AndroidViewModel(applic
     fun deleteAudio() {
         val id = _state.value.meetingId
         if (id.isBlank()) return
+        if (MeetingSessionBus.isActivePhase(_state.value.meta?.phase)) {
+            _state.update { it.copy(message = "会议仍在录制或整理，结束后才能删除音频") }
+            return
+        }
         viewModelScope.launch {
             val deleted = withContext(Dispatchers.IO) {
                 app.meetingRepository.deleteAudio(id)
@@ -107,6 +112,10 @@ class MeetingDetailViewModel(application: Application) : AndroidViewModel(applic
     fun deleteMeeting() {
         val id = _state.value.meetingId
         if (id.isBlank() || _state.value.deleting) return
+        if (MeetingSessionBus.isActivePhase(_state.value.meta?.phase)) {
+            _state.update { it.copy(message = "会议仍在录制或整理，结束后才能删除整场会议") }
+            return
+        }
         _state.update { it.copy(deleting = true) }
         viewModelScope.launch {
             val deleted = withContext(Dispatchers.IO) {

@@ -100,6 +100,7 @@ class TtsSpeaker(context: Context) {
                 pendingText = null
                 return@TextToSpeech
             }
+            created?.let { TtsVoiceSelector.apply(it, appContext) }
             val queued = pendingText
             pendingText = null
             if (queued != null) speakNow(queued)

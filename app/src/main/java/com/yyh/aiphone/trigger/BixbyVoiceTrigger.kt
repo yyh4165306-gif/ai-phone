@@ -167,7 +167,7 @@ class BixbyVoiceTrigger(
             val started = runCatching {
                 AsrCaptureActivity.start(service, requestId, VoiceSource.BIXBY)
             }.onFailure { error ->
-                AppLog.w(TAG, "启动语音输入界面失败: ${error.message}")
+                AppLog.w(TAG, "Activity launch 失败：${error.message}")
             }.isSuccess
             if (!started) {
                 VoiceTriggerBus.cancelRequest(requestId)
@@ -176,17 +176,19 @@ class BixbyVoiceTrigger(
             }
             if (!awaitCaptureForeground()) {
                 VoiceTriggerBus.cancelRequest(requestId)
-                AppLog.w(
-                    TAG,
-                    "语音界面未能到前台（可能被后台 Activity 启动限制拦截）",
-                )
                 cooldown(BACK_FAILURE_COOLDOWN_MS)
                 return
             }
 
             when (val result = VoiceTriggerBus.await(requestId, RESULT_TIMEOUT_MS)) {
                 is VoiceResult.Execute -> {
-                    AppLog.i(TAG, "Bixby 语音识别完成（${result.text.length} 字），等待本应用退出")
+                    val preview = result.text
+                        .replace(Regex("\\s+"), " ")
+                        .take(80)
+                    AppLog.i(
+                        TAG,
+                        "Bixby 语音识别完成（${result.text.length} 字）：$preview",
+                    )
                     // A simulated run is launched from the settings screen, so our own app is
                     // expected to be back in front after the capture Activity closes. The agent
                     // refuses to run while our own settings are foreground; return to the home
@@ -293,23 +295,39 @@ class BixbyVoiceTrigger(
      * underlying app.
      */
     private suspend fun dismissBixby(): Boolean {
-        if (!isBixbyForeground()) return true
-        sendBack()
+        if (!isBixbyForeground()) {
+            AppLog.i(TAG, "Bixby 已自行关闭，跳过 BACK")
+            return true
+        }
+        sendBack(attempt = 1)
         delay(250)
-        if (!isBixbyActive()) return true
+        if (!isBixbyActive()) {
+            AppLog.i(TAG, "第一次 BACK 后 Bixby 已不在活动前台")
+            return true
+        }
         AppLog.i(TAG, "Bixby 仍在前台，再发送一次 BACK")
-        sendBack()
+        sendBack(attempt = 2)
         delay(250)
-        return !isBixbyActive()
+        val exited = !isBixbyActive()
+        AppLog.i(
+            TAG,
+            "第二次 BACK 后 Bixby ${if (exited) "已退出" else "仍在活动前台"}",
+        )
+        return exited
     }
 
-    private suspend fun sendBack() {
+    private suspend fun sendBack(attempt: Int) {
+        AppLog.i(TAG, "发送第 $attempt 次 BACK")
         val sent = withContext(Dispatchers.Main.immediate) {
             runCatching {
                 service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
             }.getOrDefault(false)
         }
-        if (!sent) AppLog.w(TAG, "BACK 动作未被系统接受")
+        if (sent) {
+            AppLog.i(TAG, "第 $attempt 次 BACK 已发送")
+        } else {
+            AppLog.w(TAG, "第 $attempt 次 BACK 未被系统接受")
+        }
     }
 
     /**
@@ -341,15 +359,22 @@ class BixbyVoiceTrigger(
      * our own capture Activity is the active window, or give up without waiting for a result.
      */
     private suspend fun awaitCaptureForeground(): Boolean {
-        val deadline = now + ACTIVITY_FOREGROUND_TIMEOUT_MS
+        val startedAt = now
+        val deadline = startedAt + ACTIVITY_FOREGROUND_TIMEOUT_MS
         while (now < deadline) {
             if (service.activePackageName() == service.packageName ||
                 service.isOwnAppForeground()
             ) {
+                AppLog.i(TAG, "语音界面已到前台（耗时 ${now - startedAt}ms）")
                 return true
             }
             delay(ACTIVITY_FOREGROUND_POLL_MS)
         }
+        AppLog.w(
+            TAG,
+            "语音界面未能到前台（可能被后台 Activity 启动限制拦截，" +
+                "等待 ${now - startedAt}ms）",
+        )
         return false
     }
 

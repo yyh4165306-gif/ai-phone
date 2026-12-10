@@ -205,6 +205,10 @@ class AsrModelManager(
             ensureFreeSpace(spec)
             downloadCacheDir.mkdirs()
             partFile.delete()
+            AppLog.i(
+                TAG,
+                "开始下载语音模型 id=${spec.id} size=${spec.sizeBytes}B url=${spec.url.substringBefore('?')}",
+            )
 
             publishStatus(AsrModelPhase.DOWNLOADING, 0f, "正在下载语音模型…")
             downloadTo(partFile, spec)
@@ -218,6 +222,7 @@ class AsrModelManager(
             if (!actualSha256.equals(spec.sha256, ignoreCase = true)) {
                 throw IOException("模型 SHA-256 校验失败")
             }
+            AppLog.i(TAG, "语音模型 SHA-256 校验通过")
 
             publishStatus(AsrModelPhase.EXTRACTING, 0f, "正在解压语音模型…")
             extractRoot.deleteRecursively()
@@ -225,6 +230,7 @@ class AsrModelManager(
                 throw IOException("无法创建解压目录")
             }
             val extractedRoot = extractArchive(partFile, extractRoot, spec)
+            AppLog.i(TAG, "语音模型解压完成 root=${extractedRoot.absolutePath}")
 
             publishStatus(AsrModelPhase.EXTRACTING, 0.5f, "正在安装语音模型…")
             install(extractedRoot, spec)
@@ -235,6 +241,7 @@ class AsrModelManager(
             publishStatus(AsrModelPhase.READY, 1f, "语音模型已就绪", bytes)
             AppLog.i(TAG, "ASR 模型安装完成: ${installedDir().absolutePath} ($bytes bytes)")
         } catch (cancelled: CancellationException) {
+            AppLog.i(TAG, "语音模型下载已取消")
             partFile.delete()
             extractRoot.deleteRecursively()
             val ready = isReady()

@@ -32,6 +32,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
 import com.yyh.aiphone.AiPhoneApp
 import com.yyh.aiphone.debug.AppLog
+import com.yyh.aiphone.service.TtsVoiceSelector
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -100,14 +101,17 @@ class AsrCaptureActivity : ComponentActivity() {
     private var lastVoiceAt = 0L
 
     private var lastPartial = ""
+    private var listeningStartedAt = 0L
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (destroyed) return@registerForActivityResult
         if (granted) {
+            AppLog.i(TAG, "麦克风权限已授予 source=$source")
             afterPermissionGranted()
         } else {
+            AppLog.w(TAG, "麦克风权限被拒绝 source=$source")
             showPermissionDenied()
         }
     }
@@ -167,12 +171,14 @@ class AsrCaptureActivity : ComponentActivity() {
         super.onStop()
         if (!isChangingConfigurations && flowStarted && !published) {
             // Never keep the microphone open while the capture UI is not visible.
+            AppLog.i(TAG, "语音界面进入后台，停止本次录音")
             cancelAndFinish()
         }
     }
 
     override fun onDestroy() {
         destroyed = true
+        AppLog.i(TAG, "语音界面销毁 published=$published requestId=$requestId")
         cancelPrompt()
         countdownJob?.cancel()
         countdownJob = null
@@ -331,11 +337,13 @@ class AsrCaptureActivity : ComponentActivity() {
         val manager = (application as AiPhoneApp).asrModelManager
         manager.refresh()
         if (!manager.isReady()) {
+            AppLog.w(TAG, "语音模型未就绪，无法开麦")
             showModelMissing()
             publishResult(VoiceResult.Error(requestId, AsrError.modelNotReady()))
             return
         }
 
+        AppLog.i(TAG, "语音模型就绪，开始引擎加载与“请说”提示")
         showListening()
         // Load the native model while TTS says "请说" so the microphone can open right after.
         startEngineLoadIfNeeded()
@@ -436,9 +444,11 @@ class AsrCaptureActivity : ComponentActivity() {
         countdownJob = null
         val text = AsrTextNormalizer.normalize(editText.text?.toString().orEmpty())
         if (!AsrTextNormalizer.isUsable(text)) {
+            AppLog.w(TAG, "执行被拒绝：文本不可用")
             statusView.text = "没有可执行的内容，请重说"
             return
         }
+        AppLog.i(TAG, "执行语音结果（${text.length}字）：${text.take(80)}")
         publishResult(VoiceResult.Execute(requestId, text))
         finishAndRemoveTask()
     }
@@ -469,6 +479,7 @@ class AsrCaptureActivity : ComponentActivity() {
             runCatching { it.release() }
         }
         if (!published) {
+            AppLog.i(TAG, "语音输入取消 requestId=$requestId")
             publishResult(VoiceResult.Cancelled(requestId, "用户取消"))
         }
         finishAndRemoveTask()
@@ -486,6 +497,7 @@ class AsrCaptureActivity : ComponentActivity() {
     private fun publishResult(result: VoiceResult) {
         if (published) return
         published = true
+        AppLog.i(TAG, "发布语音结果 ${result::class.simpleName} requestId=$requestId")
         VoiceTriggerBus.publish(result)
     }
 
@@ -496,6 +508,7 @@ class AsrCaptureActivity : ComponentActivity() {
     private fun speakPromptThenListen() {
         cancelPrompt()
         showListening()
+        AppLog.i(TAG, "开始播报“请说”")
         val token = ++promptToken
         promptCallback = {
             if (token == promptToken && !destroyed) {
@@ -558,6 +571,7 @@ class AsrCaptureActivity : ComponentActivity() {
                 completePrompt()
                 return@TextToSpeech
             }
+            created?.let { TtsVoiceSelector.apply(it, applicationContext) }
             created?.setOnUtteranceProgressListener(utteranceListener)
             tts = created
             ttsReady = true
@@ -613,6 +627,7 @@ class AsrCaptureActivity : ComponentActivity() {
         currentUtteranceId = null
         promptTimeout?.let { mainHandler.removeCallbacks(it) }
         promptTimeout = null
+        AppLog.i(TAG, "“请说”播报完成，准备开麦")
         callback()
     }
 
@@ -675,6 +690,8 @@ class AsrCaptureActivity : ComponentActivity() {
     private fun startEngineLoadIfNeeded() {
         if (engine != null || loadJob?.isActive == true) return
         val manager = (application as AiPhoneApp).asrModelManager
+        val startedAt = SystemClock.elapsedRealtime()
+        AppLog.i(TAG, "开始加载端侧语音模型 dir=${manager.installedDir().absolutePath}")
         loadJob = lifecycleScope.launch {
             var loadedEngine: SherpaOnlineAsrEngine? = null
             try {
@@ -696,17 +713,26 @@ class AsrCaptureActivity : ComponentActivity() {
                 }
                 engine = ready
                 engineLoadFailed = false
+                AppLog.i(
+                    TAG,
+                    "端侧语音模型加载完成 ${SystemClock.elapsedRealtime() - startedAt}ms",
+                )
             } catch (cancelled: CancellationException) {
                 loadedEngine?.let { runCatching { it.release() } }
                 loadedEngine = null
                 loadJob = null
+                AppLog.i(TAG, "端侧语音模型加载取消")
                 throw cancelled
             } catch (error: Throwable) {
                 loadedEngine?.let { runCatching { it.release() } }
                 loadedEngine = null
                 loadJob = null
                 engineLoadFailed = true
-                AppLog.e(TAG, "加载语音模型失败", error)
+                AppLog.e(
+                    TAG,
+                    "加载语音模型失败（${SystemClock.elapsedRealtime() - startedAt}ms）",
+                    error,
+                )
             }
         }
     }
@@ -762,7 +788,12 @@ class AsrCaptureActivity : ComponentActivity() {
         lastPartial = ""
         stopRequested.set(false)
         lastVoiceAt = SystemClock.elapsedRealtime()
+        listeningStartedAt = lastVoiceAt
         listening = true
+        AppLog.i(
+            TAG,
+            "麦克风已打开，开始流式识别（最长 ${MAX_RECORD_MS}ms，无语音 ${NO_SPEECH_TIMEOUT_MS}ms）",
+        )
         showListening()
         mainHandler.postDelayed(maxDurationRunnable, MAX_RECORD_MS)
         mainHandler.postDelayed(noSpeechRunnable, NO_SPEECH_TIMEOUT_MS)
@@ -825,6 +856,15 @@ class AsrCaptureActivity : ComponentActivity() {
         stopRequested.set(true)
         mainHandler.removeCallbacks(maxDurationRunnable)
         mainHandler.removeCallbacks(noSpeechRunnable)
+        val duration = if (listeningStartedAt > 0) {
+            SystemClock.elapsedRealtime() - listeningStartedAt
+        } else {
+            0L
+        }
+        AppLog.i(
+            TAG,
+            "停止录音 reason=$reason duration=${duration}ms hasSpeech=$hasSpeech",
+        )
 
         val audio = capture
         capture = null
@@ -853,7 +893,10 @@ class AsrCaptureActivity : ComponentActivity() {
                 return@launch
             }
             val text = AsrTextNormalizer.normalize(raw)
+            val preview = text.replace(Regex("\\s+"), " ").take(80)
+            AppLog.i(TAG, "识别结果 raw=${raw.length}字 normalized=${text.length}字：$preview")
             if (!AsrTextNormalizer.isUsable(text)) {
+                AppLog.w(TAG, "识别结果不可用，转重试")
                 showRetry(
                     if (reason == StopReason.NO_SPEECH) {
                         "没有听到声音，请重试"

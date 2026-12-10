@@ -501,6 +501,33 @@ fun SettingsScreen(
                         color = warningColor,
                     )
                 }
+                TextButton(
+                    onClick = {
+                        val recent = AppLog.entries.value
+                            .filter { it.tag in VOICE_LOG_TAGS }
+                            .takeLast(300)
+                        if (recent.isEmpty()) {
+                            scope.launch {
+                                snackbarHostState.showSnackbar("暂无语音日志")
+                            }
+                        } else {
+                            val text = recent.joinToString(separator = "\n") {
+                                AppLog.formatEntry(it)
+                            }
+                            clipboard.setPrimaryClip(
+                                ClipData.newPlainText("AI Phone 语音日志", text),
+                            )
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    "已复制 ${recent.size} 条语音日志",
+                                )
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("复制语音日志")
+                }
             }
 
             SectionCard(title = "权限与状态") {
@@ -1241,6 +1268,8 @@ private fun StatusRow(
         }
     }
 }
+
+private val VOICE_LOG_TAGS = setOf("BixbyTrigger", "AsrCapture", "AsrModel", "TtsVoice", "Tts")
 
 private fun formatSize(bytes: Long): String = when {
     bytes <= 0L -> "0 MB"

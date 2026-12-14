@@ -161,6 +161,20 @@ class MeetingTranscriberTest {
     }
 
     @Test
+    fun `sense voice config points at sense voice model and enables itn`() {
+        val dir = temporaryFolder.newFolder("sense-voice-config")
+        val model = File(dir, "model.int8.onnx").apply { writeBytes(byteArrayOf(1)) }
+        File(dir, "tokens.txt").writeText("a 1")
+
+        val config = transcriber.buildOfflineRecognizerConfig(MeetingDialect.SENSE_VOICE, dir)
+
+        assertEquals(model.absolutePath, config.modelConfig.senseVoice!!.model)
+        assertEquals("auto", config.modelConfig.senseVoice!!.language)
+        assertTrue(config.modelConfig.senseVoice!!.useInverseTextNormalization)
+        assertEquals(File(dir, "tokens.txt").absolutePath, config.modelConfig.tokens)
+    }
+
+    @Test
     fun `mandarin has no offline config`() {
         val dir = temporaryFolder.newFolder("mandarin")
         assertThrows(IllegalArgumentException::class.java) {

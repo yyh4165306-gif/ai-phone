@@ -25,6 +25,10 @@ class MeetingModelRegistryTest {
             AsrModelCatalog.cantoneseWenetSpeechYue,
             MeetingModelRegistry.modelSpec(MeetingDialect.CANTONESE),
         )
+        assertSame(
+            AsrModelCatalog.senseVoice,
+            MeetingModelRegistry.modelSpec(MeetingDialect.SENSE_VOICE),
+        )
         assertEquals(
             MeetingDialect.MANDARIN.modelId,
             MeetingModelRegistry.modelSpec(MeetingDialect.MANDARIN).id,
@@ -60,5 +64,6 @@ class MeetingModelRegistryTest {
         assertFalse(MeetingModelRegistry.canDeleteModel(MeetingDialect.MANDARIN))
         assertTrue(MeetingModelRegistry.canDeleteModel(MeetingDialect.SICHUAN))
         assertTrue(MeetingModelRegistry.canDeleteModel(MeetingDialect.CANTONESE))
+        assertTrue(MeetingModelRegistry.canDeleteModel(MeetingDialect.SENSE_VOICE))
     }
 }

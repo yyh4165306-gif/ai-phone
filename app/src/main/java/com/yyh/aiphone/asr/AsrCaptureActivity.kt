@@ -142,14 +142,18 @@ class AsrCaptureActivity : ComponentActivity() {
         window.setDimAmount(0f)
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
-        window.insetsController?.setSystemBarsAppearance(
-            0,
-            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-        )
         setFinishOnTouchOutside(false)
 
         setContentView(buildLayout())
+        // Must run after setContentView: before the content view exists PhoneWindow has no
+        // DecorView and getInsetsController() throws inside the framework on Android 17.
+        runCatching {
+            window.insetsController?.setSystemBarsAppearance(
+                0,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+            )
+        }.onFailure { AppLog.w(TAG, "设置系统栏外观失败: ${it.message}") }
         onBackPressedDispatcher.addCallback(this) { cancelAndFinish() }
 
         when {

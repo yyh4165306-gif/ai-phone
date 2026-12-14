@@ -29,6 +29,16 @@ data class RequiredFileRule(val pattern: String) {
 }
 
 /**
+ * One direct file inside a multi-file [AsrModelSpec] download.
+ */
+data class AsrModelFileSpec(
+    val fileName: String,
+    val url: String,
+    val sizeBytes: Long,
+    val sha256: String,
+)
+
+/**
  * Fixed, in-app model metadata. Deliberately not fetched from a remote manifest so the
  * download URL, byte size and SHA-256 cannot be swapped at runtime.
  */
@@ -42,6 +52,7 @@ data class AsrModelSpec(
     val license: String,
     val requiredFileRules: List<RequiredFileRule>,
     val family: AsrModelFamily = AsrModelFamily.STREAMING_TRANSDUCER,
+    val files: List<AsrModelFileSpec> = emptyList(),
 ) {
     fun hasRequiredFiles(dir: File): Boolean {
         if (!dir.isDirectory) return false
@@ -62,6 +73,9 @@ object AsrModelCatalog {
 
     const val CANTONESE_WENETSPEECH_YUE_ID =
         "sherpa-onnx-wenetspeech-yue-u2pp-conformer-ctc-zh-en-cantonese-int8-2025-09-10"
+
+    const val SENSE_VOICE_ID =
+        "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
 
     val streamingZipformerMultiZhHans: AsrModelSpec = AsrModelSpec(
         id = STREAMING_ZIPFORMER_MULTI_ZH_ID,
@@ -117,10 +131,41 @@ object AsrModelCatalog {
         family = AsrModelFamily.OFFLINE_WENET_CTC,
     )
 
+    /** Offline SenseVoice-Small model with built-in punctuation and ITN for meetings. */
+    val senseVoice: AsrModelSpec = AsrModelSpec(
+        id = SENSE_VOICE_ID,
+        displayName = "高精度离线语音识别（SenseVoice）",
+        url = "https://hf-mirror.com/csukuangfj/$SENSE_VOICE_ID/resolve/main/model.int8.onnx",
+        sizeBytes = 239_549_735L,
+        sha256 = "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",
+        archiveName = "model.int8.onnx",
+        license = "Apache-2.0（模型由 FunAudioLLM/SenseVoice & k2-fsa/sherpa-onnx 发布）",
+        requiredFileRules = listOf(
+            RequiredFileRule("tokens.txt"),
+            RequiredFileRule("model.int8.onnx"),
+        ),
+        family = AsrModelFamily.OFFLINE_SENSE_VOICE,
+        files = listOf(
+            AsrModelFileSpec(
+                fileName = "model.int8.onnx",
+                url = "https://hf-mirror.com/csukuangfj/$SENSE_VOICE_ID/resolve/main/model.int8.onnx",
+                sizeBytes = 239_233_841L,
+                sha256 = "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",
+            ),
+            AsrModelFileSpec(
+                fileName = "tokens.txt",
+                url = "https://hf-mirror.com/csukuangfj/$SENSE_VOICE_ID/resolve/main/tokens.txt",
+                sizeBytes = 315_894L,
+                sha256 = "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc",
+            ),
+        ),
+    )
+
     val all: List<AsrModelSpec> = listOf(
         streamingZipformerMultiZhHans,
         sichuanParaformer,
         cantoneseWenetSpeechYue,
+        senseVoice,
     )
 
     /** The existing Bixby/voice-capture model; kept as the catalog default. */

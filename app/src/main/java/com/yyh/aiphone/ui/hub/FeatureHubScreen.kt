@@ -27,6 +27,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.yyh.aiphone.BuildConfig
@@ -64,6 +66,12 @@ fun FeatureHubScreen(
 
     val activeSession = session?.takeIf { MeetingSessionBus.isActivePhase(it.phase) }
     val recentMeeting = meetings.firstOrNull()
+
+    // Refresh after returning from system accessibility settings; the manager list is stale on
+    // some Samsung builds, so the secure-setting fallback must be re-read on resume.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        settingsViewModel.refreshSystemStatus()
+    }
 
     val successColor = if (isSystemInDarkTheme()) Color(0xFF81C784) else Color(0xFF2E7D32)
     val warningColor = if (isSystemInDarkTheme()) Color(0xFFFFB74D) else Color(0xFFE65100)
@@ -157,7 +165,7 @@ fun FeatureHubScreen(
             )
             HubInfoRow(
                 label = "模型",
-                value = "$readyModelCount/3 个方言模型已就绪 · " +
+                value = "$readyModelCount/${MeetingDialect.values().size} 个方言模型已就绪 · " +
                     "说话人分离${if (diarizationReady) "已就绪" else "未下载"}",
                 valueColor = if (readyModelCount > 0) successColor else warningColor,
             )

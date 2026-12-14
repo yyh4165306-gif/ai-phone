@@ -217,6 +217,13 @@ fun MeetingHomeScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                } else if (dialect == MeetingDialect.SENSE_VOICE) {
+                    Text(
+                        text = "高精度离线模型（SenseVoice-Small），自带标点与数字规范化，" +
+                            "支持普通话、口音及中英混杂。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
 
@@ -503,7 +510,7 @@ private fun MeetingDiarizationCard(
             )
             Spacer(Modifier.weight(1f))
             Text(
-                text = "约 35 MB",
+                text = "约 30 MB",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -670,6 +677,7 @@ private fun modelSizeHint(dialect: MeetingDialect): String = when (dialect) {
     MeetingDialect.MANDARIN -> "约 62 MB"
     MeetingDialect.SICHUAN -> "约 78 MB"
     MeetingDialect.CANTONESE -> "约 117 MB"
+    MeetingDialect.SENSE_VOICE -> "约 228 MB"
 }
 
 private fun isAgentActive(status: AgentStatus): Boolean =

@@ -40,7 +40,11 @@ class MeetingDiarizer(
      * Runs diarization on 16 kHz mono samples. Blocking and CPU-heavy; call from a background
      * dispatcher.
      */
-    fun diarize(samples: FloatArray, durationMs: Long): DiarizationResult {
+    fun diarize(
+        samples: FloatArray,
+        durationMs: Long,
+        expectedSpeakers: Int? = null,
+    ): DiarizationResult {
         val duration = if (durationMs > 0L) {
             durationMs
         } else {
@@ -65,7 +69,7 @@ class MeetingDiarizer(
 
         var diarization: OfflineSpeakerDiarization? = null
         return try {
-            val config = buildConfig(segmentation, embedding)
+            val config = buildConfig(segmentation, embedding, expectedSpeakers)
             diarization = OfflineSpeakerDiarization(null, config)
             val turns = toTurns(diarization.process(samples), duration)
             if (turns.isEmpty()) {
@@ -88,6 +92,7 @@ class MeetingDiarizer(
     internal fun buildConfig(
         segmentationFile: File,
         embeddingFile: File,
+        expectedSpeakers: Int? = null,
     ): OfflineSpeakerDiarizationConfig = OfflineSpeakerDiarizationConfig(
         segmentation = OfflineSpeakerSegmentationModelConfig(
             pyannote = OfflineSpeakerSegmentationPyannoteModelConfig(
@@ -102,7 +107,7 @@ class MeetingDiarizer(
             provider = "cpu",
         ),
         clustering = FastClusteringConfig(
-            numClusters = -1,
+            numClusters = expectedSpeakers?.takeIf { it > 0 } ?: -1,
             threshold = CLUSTER_THRESHOLD,
             computeConfidence = true,
         ),
@@ -142,9 +147,9 @@ class MeetingDiarizer(
     )
 
     companion object {
-        const val NUM_THREADS = 2
-        const val CLUSTER_THRESHOLD = 0.5f
-        const val MIN_DURATION_ON = 0.3f
+        const val NUM_THREADS = 4
+        const val CLUSTER_THRESHOLD = 0.8f
+        const val MIN_DURATION_ON = 0.6f
         const val MIN_DURATION_OFF = 0.5f
 
         fun singleSpeakerTurn(durationMs: Long): DiarizationTurn = DiarizationTurn(

@@ -668,18 +668,20 @@ fun SettingsScreen(
                 val accessibilityStatus = when {
                     running -> "运行中"
                     serviceState.connected -> "已连接 · 待机"
+                    accessibilityEnabled -> "已启用 · 等待连接"
                     else -> "未开启"
                 }
                 val accessibilityDot = when {
                     running -> warningColor
                     serviceState.connected -> successColor
+                    accessibilityEnabled -> warningColor
                     else -> dangerColor
                 }
                 StatusRow(
                     dotColor = accessibilityDot,
                     title = "无障碍服务",
                     status = accessibilityStatus,
-                    actionText = "去开启",
+                    actionText = if (accessibilityEnabled) "去设置" else "去开启",
                     onAction = viewModel::openAccessibilitySettings,
                 )
                 Row(

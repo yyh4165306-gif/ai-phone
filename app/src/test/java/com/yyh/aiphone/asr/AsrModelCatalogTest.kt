@@ -69,9 +69,15 @@ class AsrModelCatalogTest {
         assertEquals(AsrModelFamily.OFFLINE_WENET_CTC, cantonese.family)
         assertTrue(cantonese.url.endsWith("/${cantonese.archiveName}"))
 
-        assertEquals(3, AsrModelCatalog.all.size)
+        val senseVoice = AsrModelCatalog.senseVoice
+        assertEquals(AsrModelFamily.OFFLINE_SENSE_VOICE, senseVoice.family)
+        assertEquals(239_549_735L, senseVoice.sizeBytes)
+        assertEquals(2, senseVoice.files.size)
+
+        assertEquals(4, AsrModelCatalog.all.size)
         assertEquals(sichuan, AsrModelCatalog.byId(sichuan.id))
         assertEquals(cantonese, AsrModelCatalog.byId(cantonese.id))
+        assertEquals(senseVoice, AsrModelCatalog.byId(senseVoice.id))
     }
 
     @Test
@@ -82,6 +88,7 @@ class AsrModelCatalogTest {
             listOf(
                 AsrModelCatalog.sichuanParaformer,
                 AsrModelCatalog.cantoneseWenetSpeechYue,
+                AsrModelCatalog.senseVoice,
             ).forEach { model ->
                 val dir = folder.newFolder(model.id)
                 write(dir, "tokens.txt")

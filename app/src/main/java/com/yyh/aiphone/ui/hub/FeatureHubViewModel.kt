@@ -29,13 +29,11 @@ class FeatureHubViewModel(application: Application) : AndroidViewModel(applicati
             initialValue = emptyList(),
         )
 
-    /** Number of dialect models (Mandarin/Sichuan/Cantonese) currently installed. */
+    /** Number of dialect models currently installed. */
     val readyModelCount: StateFlow<Int> = combine(
-        app.meetingModelRegistry.status(MeetingDialect.MANDARIN),
-        app.meetingModelRegistry.status(MeetingDialect.SICHUAN),
-        app.meetingModelRegistry.status(MeetingDialect.CANTONESE),
-    ) { mandarin, sichuan, cantonese ->
-        listOf(mandarin, sichuan, cantonese).count { it.isReady }
+        MeetingDialect.values().map { app.meetingModelRegistry.status(it) },
+    ) { statuses ->
+        statuses.count { it.isReady }
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),

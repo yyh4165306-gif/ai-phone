@@ -5,6 +5,7 @@ import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineParaformerModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
 import com.k2fsa.sherpa.onnx.OfflineWenetCtcModelConfig
 import com.yyh.aiphone.asr.AsrTextNormalizer
 import com.yyh.aiphone.asr.SherpaOnlineAsrEngine
@@ -50,6 +51,7 @@ class MeetingTranscriber {
             MeetingDialect.MANDARIN -> transcribeMandarin(samples, modelDir, effectiveTurns)
             MeetingDialect.SICHUAN,
             MeetingDialect.CANTONESE,
+            MeetingDialect.SENSE_VOICE,
             -> transcribeOffline(samples, dialect, modelDir, effectiveTurns)
         }
         val merged = mergeAdjacent(segments)
@@ -156,6 +158,17 @@ class MeetingTranscriber {
 
             MeetingDialect.CANTONESE -> OfflineModelConfig(
                 wenetCtc = OfflineWenetCtcModelConfig(model = files.model.absolutePath),
+                tokens = files.tokens.absolutePath,
+                numThreads = NUM_THREADS,
+                provider = "cpu",
+            )
+
+            MeetingDialect.SENSE_VOICE -> OfflineModelConfig(
+                senseVoice = OfflineSenseVoiceModelConfig(
+                    model = files.model.absolutePath,
+                    language = "auto",
+                    useInverseTextNormalization = true,
+                ),
                 tokens = files.tokens.absolutePath,
                 numThreads = NUM_THREADS,
                 provider = "cpu",

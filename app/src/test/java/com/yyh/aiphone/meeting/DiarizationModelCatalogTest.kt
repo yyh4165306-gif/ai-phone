@@ -18,24 +18,23 @@ class DiarizationModelCatalogTest {
     fun `catalog exposes fixed segmentation metadata`() {
         val spec = DiarizationModelCatalog.segmentation
         assertEquals(
-            "https://github.com/k2-fsa/sherpa-onnx/releases/download/" +
-                "speaker-segmentation-models/" +
-                "sherpa-onnx-pyannote-segmentation-3-0.tar.bz2",
+            "https://hf-mirror.com/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/" +
+                "resolve/main/model.int8.onnx",
             spec.url,
         )
-        assertEquals(6_958_444L, spec.sizeBytes)
+        assertEquals(1_540_506L, spec.sizeBytes)
         assertEquals(
-            "24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488",
+            "d582f4b4c6b48205de7e0643c57df0df5615a3c176189be3fc461e9d18827b5d",
             spec.sha256,
         )
         assertEquals(
-            "sherpa-onnx-pyannote-segmentation-3-0.tar.bz2",
+            "sherpa-onnx-pyannote-segmentation-3-0-int8.onnx",
             spec.downloadFileName,
         )
         assertEquals(DiarizationModelCatalog.SEGMENTATION_FILE, spec.installedFileName)
         assertEquals("segmentation.onnx", spec.installedFileName)
-        assertTrue(spec.archive)
-        assertEquals("model.int8.onnx", spec.archiveEntryName)
+        assertFalse(spec.archive)
+        assertEquals(null, spec.archiveEntryName)
         assertNotNull(DiarizationModelCatalog.byId(spec.id))
     }
 
@@ -43,14 +42,13 @@ class DiarizationModelCatalogTest {
     fun `catalog exposes fixed embedding metadata`() {
         val spec = DiarizationModelCatalog.embedding
         assertEquals(
-            "https://github.com/k2-fsa/sherpa-onnx/releases/download/" +
-                "speaker-recongition-models/" +
+            "https://hf-mirror.com/csukuangfj/speaker-embedding-models/resolve/main/" +
                 "3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx",
             spec.url,
         )
         assertEquals(28_281_139L, spec.sizeBytes)
         assertEquals(
-            "e6af4d4c444f3dab01d991bb9d7d5af98eb979e329f6c8880a19d5553561ed25",
+            "e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25",
             spec.sha256,
         )
         assertEquals(
@@ -69,7 +67,7 @@ class DiarizationModelCatalogTest {
             listOf("segmentation.onnx", "embedding.onnx"),
             DiarizationModelCatalog.requiredFiles,
         )
-        assertEquals(35_239_583L, DiarizationModelCatalog.totalBytes)
+        assertEquals(29_821_645L, DiarizationModelCatalog.totalBytes)
         assertEquals(2, DiarizationModelCatalog.all.size)
     }
 

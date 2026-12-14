@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.yyh.aiphone.AiPhoneApp
 import com.yyh.aiphone.debug.AppLog
+import com.yyh.aiphone.meeting.MeetingDialect
 import com.yyh.aiphone.meeting.MeetingMeta
 import com.yyh.aiphone.meeting.MeetingRepository
 import com.yyh.aiphone.meeting.MeetingSessionBus
@@ -28,6 +29,8 @@ data class MeetingDetailUiState(
     val summary: String? = null,
     val error: String? = null,
     val regenerating: Boolean = false,
+    val reprocessing: Boolean = false,
+    val senseVoiceReady: Boolean = false,
     val deleting: Boolean = false,
     val deleted: Boolean = false,
     val message: String? = null,
@@ -154,6 +157,30 @@ class MeetingDetailViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    fun reprocessWithSenseVoice(expectedSpeakers: Int? = null) {
+        val id = _state.value.meetingId
+        if (id.isBlank() || _state.value.reprocessing) return
+        if (!app.meetingModelRegistry.isReady(MeetingDialect.SENSE_VOICE)) {
+            _state.update { it.copy(message = "请先在会议助手主页下载「高精度」模型") }
+            return
+        }
+        _state.update { it.copy(reprocessing = true, message = "正在用高精度模型重新转写…") }
+        app.appScope.launch(Dispatchers.IO) {
+            val started = app.meetingProcessor.reprocess(
+                meetingId = id,
+                dialectOverride = MeetingDialect.SENSE_VOICE,
+                expectedSpeakers = expectedSpeakers,
+            )
+            _state.update {
+                it.copy(
+                    reprocessing = false,
+                    message = if (started) "高精度重新转写完成" else "当前状态无法重新转写",
+                )
+            }
+            reload(showLoading = false)
+        }
+    }
+
     fun consumeMessage() {
         _state.update { it.copy(message = null) }
     }
@@ -172,12 +199,16 @@ class MeetingDetailViewModel(application: Application) : AndroidViewModel(applic
                 )
             }
             if (_state.value.meetingId != id) return@launch
+            val senseVoiceReady = withContext(Dispatchers.IO) {
+                app.meetingModelRegistry.isReady(MeetingDialect.SENSE_VOICE)
+            }
             _state.update {
                 it.copy(
                     loading = false,
                     meta = snapshot.meta,
                     transcript = snapshot.transcript,
                     summary = snapshot.summary,
+                    senseVoiceReady = senseVoiceReady,
                     error = if (snapshot.meta == null) "会议不存在或已删除" else null,
                 )
             }

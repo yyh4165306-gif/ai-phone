@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +27,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -254,6 +256,9 @@ fun MeetingDetailScreen(
                     else -> FilesTab(
                         meta = meta,
                         deleting = state.deleting,
+                        reprocessing = state.reprocessing,
+                        senseVoiceReady = state.senseVoiceReady,
+                        onReprocessSenseVoice = viewModel::reprocessWithSenseVoice,
                         onDeleteAudio = { showDeleteAudioDialog = true },
                         onDeleteMeeting = { showDeleteMeetingDialog = true },
                     )
@@ -579,11 +584,17 @@ private fun TranscriptTab(
 private fun FilesTab(
     meta: MeetingMeta,
     deleting: Boolean,
+    reprocessing: Boolean,
+    senseVoiceReady: Boolean,
+    onReprocessSenseVoice: (Int?) -> Unit,
     onDeleteAudio: () -> Unit,
     onDeleteMeeting: () -> Unit,
 ) {
     // Deleting the WAV or directory while the processor is reading it would corrupt the meeting.
-    val busy = MeetingSessionBus.isActivePhase(meta.phase)
+    val busy = MeetingSessionBus.isActivePhase(meta.phase) || reprocessing
+    var selectedSpeakers by remember(meta.id, meta.expectedSpeakers) {
+        mutableStateOf(meta.expectedSpeakers)
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -606,6 +617,45 @@ private fun FilesTab(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Text(
+                        text = "说话人数（重转写时生效）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val options: List<Int?> = listOf(null, 2, 3, 4, 5, 6)
+                        options.forEach { count ->
+                            FilterChip(
+                                selected = selectedSpeakers == count,
+                                onClick = { selectedSpeakers = count },
+                                label = { Text(if (count == null) "自动" else "${count}人") },
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = { onReprocessSenseVoice(selectedSpeakers) },
+                        enabled = !busy && senseVoiceReady,
+                    ) {
+                        Text(
+                            if (reprocessing) {
+                                "正在用高精度模型重新转写…"
+                            } else {
+                                "用高精度模型重新转写"
+                            },
+                        )
+                    }
+                    if (!senseVoiceReady) {
+                        Text(
+                            text = "如需用 SenseVoice 高精度模型重新转写，请先在会议助手主页下载「高精度」模型。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     OutlinedButton(onClick = onDeleteAudio, enabled = !busy) {
                         Text("删除音频")
                     }

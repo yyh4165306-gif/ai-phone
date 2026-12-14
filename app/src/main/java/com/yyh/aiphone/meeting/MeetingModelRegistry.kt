@@ -27,6 +27,7 @@ class MeetingModelRegistry(
         MeetingDialect.MANDARIN to mandarinManager,
         MeetingDialect.SICHUAN to managerFactory(modelSpec(MeetingDialect.SICHUAN)),
         MeetingDialect.CANTONESE to managerFactory(modelSpec(MeetingDialect.CANTONESE)),
+        MeetingDialect.SENSE_VOICE to managerFactory(modelSpec(MeetingDialect.SENSE_VOICE)),
     )
 
     init {
@@ -59,6 +60,7 @@ class MeetingModelRegistry(
             MeetingDialect.MANDARIN -> AsrModelCatalog.streamingZipformerMultiZhHans
             MeetingDialect.SICHUAN -> AsrModelCatalog.sichuanParaformer
             MeetingDialect.CANTONESE -> AsrModelCatalog.cantoneseWenetSpeechYue
+            MeetingDialect.SENSE_VOICE -> AsrModelCatalog.senseVoice
         }
 
         /** Mandarin is shared with [com.yyh.aiphone.AiPhoneApp.asrModelManager]. */

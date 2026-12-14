@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -451,12 +452,31 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
         val service = TriggerAccessibilityService.current()
         if (service == null || !service.isConnected) {
-            _repairMessage.value = "无障碍服务未连接：请先在系统设置中开启 AI Phone 无障碍服务"
+            _repairMessage.value = if (AccessibilityStatus.isEnabled(appContext)) {
+                "无障碍服务已启用，正在连接，请稍后重试"
+            } else {
+                "无障碍服务未连接：请先在系统设置中开启 AI Phone 无障碍服务"
+            }
             return false
         }
-        if (!service.startAgent(prompt)) {
-            _repairMessage.value = "任务已在运行，或无障碍服务未就绪"
-            return false
+
+        // The manual-test card lives inside AI Phone. Start from the launcher so the agent's
+        // own-app guard does not abort before it can open the target app.
+        val home = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_HOME)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val leftSettings = runCatching { appContext.startActivity(home) }.isSuccess
+        viewModelScope.launch {
+            if (leftSettings) {
+                val deadline = SystemClock.elapsedRealtime() + SELF_FOREGROUND_WAIT_MS
+                while (SystemClock.elapsedRealtime() < deadline && service.isOwnAppForeground()) {
+                    delay(100)
+                }
+            }
+            if (!service.startAgent(prompt)) {
+                _repairMessage.value = "任务已在运行，或无障碍服务未就绪"
+            }
         }
         saveManualPromptNow(prompt)
         return true
@@ -756,5 +776,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private companion object {
         const val API_SAVE_DEBOUNCE_MS = 500L
         const val PROMPT_SAVE_DEBOUNCE_MS = 500L
+        const val SELF_FOREGROUND_WAIT_MS = 2_500L
     }
 }

@@ -19,6 +19,7 @@ enum class AsrModelFamily {
     STREAMING_TRANSDUCER,
     OFFLINE_PARAFORMER,
     OFFLINE_WENET_CTC,
+    OFFLINE_SENSE_VOICE,
 }
 
 /**

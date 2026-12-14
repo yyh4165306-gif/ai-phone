@@ -28,8 +28,10 @@ data class DiarizationModelSpec(
  * Fixed, in-app diarization model metadata. Deliberately not fetched from a remote manifest so
  * the URL, size and SHA-256 cannot be swapped at runtime.
  *
- * The segmentation model is a tar.bz2 containing `model.int8.onnx`; it is installed under the
- * stable name `segmentation.onnx`. The embedding model is a plain ONNX file installed as
+ * Both files are plain ONNX downloads from the HuggingFace mirror (the mirror is used because
+ * GitHub release downloads are extremely slow on some mobile networks). The SHA-256 values are
+ * pinned to the byte-identical files inside the upstream sherpa-onnx releases. The segmentation
+ * model is installed under the stable name `segmentation.onnx`, and the embedding model as
  * `embedding.onnx`.
  */
 object DiarizationModelCatalog {
@@ -41,23 +43,22 @@ object DiarizationModelCatalog {
     val segmentation: DiarizationModelSpec = DiarizationModelSpec(
         id = "sherpa-onnx-pyannote-segmentation-3-0",
         displayName = "说话人分割模型（pyannote 3.0）",
-        url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/" +
-            "speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2",
-        sizeBytes = 6_958_444L,
-        sha256 = "24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488",
-        downloadFileName = "sherpa-onnx-pyannote-segmentation-3-0.tar.bz2",
+        url = "https://hf-mirror.com/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/" +
+            "resolve/main/model.int8.onnx",
+        sizeBytes = 1_540_506L,
+        sha256 = "d582f4b4c6b48205de7e0643c57df0df5615a3c176189be3fc461e9d18827b5d",
+        downloadFileName = "sherpa-onnx-pyannote-segmentation-3-0-int8.onnx",
         installedFileName = SEGMENTATION_FILE,
-        archive = true,
-        archiveEntryName = SEGMENTATION_ARCHIVE_ENTRY,
+        archive = false,
     )
 
     val embedding: DiarizationModelSpec = DiarizationModelSpec(
         id = "3dspeaker-campplus-zh-cn-16k-common",
         displayName = "说话人声纹模型（3D-Speaker CAM++）",
-        url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/" +
-            "speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx",
+        url = "https://hf-mirror.com/csukuangfj/speaker-embedding-models/resolve/main/" +
+            "3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx",
         sizeBytes = 28_281_139L,
-        sha256 = "e6af4d4c444f3dab01d991bb9d7d5af98eb979e329f6c8880a19d5553561ed25",
+        sha256 = "e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25",
         downloadFileName = "3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx",
         installedFileName = EMBEDDING_FILE,
         archive = false,

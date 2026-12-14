@@ -48,6 +48,31 @@ class MeetingProcessor(
     }
 
     /**
+     * Re-runs diarization, ASR and summary on an already-recorded meeting (optionally switching
+     * [dialectOverride] before processing). Returns false if the meeting is missing or active.
+     */
+    suspend fun reprocess(
+        meetingId: String,
+        dialectOverride: MeetingDialect? = null,
+        expectedSpeakers: Int? = null,
+    ): Boolean {
+        if (!MeetingRepository.isValidMeetingId(meetingId)) return false
+        val meta = repository.loadMeta(meetingId) ?: return false
+        if (MeetingSessionBus.isActivePhase(meta.phase) || processing.contains(meetingId)) {
+            AppLog.w(TAG, "会议正在录制或整理，暂不重新转写 id=$meetingId")
+            return false
+        }
+        updateMeta(meetingId) { current ->
+            current.copy(
+                dialect = dialectOverride ?: current.dialect,
+                expectedSpeakers = expectedSpeakers,
+            )
+        }
+        process(meetingId)
+        return true
+    }
+
+    /**
      * Regenerates only the LLM summary from the persisted transcript. Audio, diarization and ASR
      * are never re-run. Returns null when the meeting is missing, still finalizing, or another
      * regeneration is already running.
@@ -172,7 +197,7 @@ class MeetingProcessor(
         updateMeta(meetingId) { it.copy(diarizationStatus = DiarizationStatus.RUNNING) }
         val diarization = MeetingDiarizer(
             if (diarizationModelManager.isReady()) diarizationModelManager.installedDir() else null,
-        ).diarize(samples, durationMs)
+        ).diarize(samples, durationMs, meta.expectedSpeakers)
         updateMeta(meetingId) { it.copy(diarizationStatus = diarization.status) }
         AppLog.i(
             TAG,

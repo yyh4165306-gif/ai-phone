@@ -293,7 +293,7 @@ class DiarizationModelManager(
             publishStatus(
                 phase = DiarizationModelPhase.EXTRACTING,
                 progress = 0.85f,
-                message = "正在解压说话人分割模型…",
+                message = "正在安装说话人分割模型…",
                 downloadedBytes = totalBytes,
             )
             if (!extractRoot.mkdirs() && !extractRoot.isDirectory) {
@@ -302,7 +302,11 @@ class DiarizationModelManager(
             if (!staging.mkdirs() && !staging.isDirectory) {
                 throw IOException("无法创建说话人分离模型安装目录")
             }
-            extractSegmentation(segmentationPart, extractRoot, staging)
+            if (DiarizationModelCatalog.segmentation.archive) {
+                extractSegmentation(segmentationPart, extractRoot, staging)
+            } else {
+                copySegmentation(segmentationPart, staging)
+            }
             copyEmbedding(embeddingPart, staging)
             if (!DiarizationModelCatalog.hasRequiredFiles(staging)) {
                 throw IOException(
@@ -518,14 +522,29 @@ class DiarizationModelManager(
         }
     }
 
+    private fun copySegmentation(source: File, staging: File) {
+        copyDownloadedFile(
+            source = source,
+            target = File(staging, DiarizationModelCatalog.SEGMENTATION_FILE),
+            label = "说话人分割模型",
+        )
+    }
+
     private fun copyEmbedding(source: File, staging: File) {
-        val target = File(staging, DiarizationModelCatalog.EMBEDDING_FILE)
+        copyDownloadedFile(
+            source = source,
+            target = File(staging, DiarizationModelCatalog.EMBEDDING_FILE),
+            label = "说话人声纹模型",
+        )
+    }
+
+    private fun copyDownloadedFile(source: File, target: File, label: String) {
         if (target.exists()) target.delete()
         if (!source.renameTo(target)) {
             source.copyTo(target, overwrite = true)
         }
         if (!target.isFile) {
-            throw IOException("无法把说话人声纹模型移动到安装目录")
+            throw IOException("无法把${label}移动到安装目录")
         }
     }
 
@@ -609,7 +628,14 @@ class DiarizationModelManager(
         }
         val actualSha256 = sha256(file)
         if (!actualSha256.equals(spec.sha256, ignoreCase = true)) {
-            throw IOException("$label SHA-256 校验失败")
+            AppLog.e(
+                TAG,
+                "$label SHA-256 mismatch: actual=$actualSha256 (len=${actualSha256.length}) " +
+                    "expected=${spec.sha256} (len=${spec.sha256.length})",
+            )
+            throw IOException(
+                "$label SHA-256 校验失败（期望 ${spec.sha256.take(12)}…，实际 ${actualSha256.take(12)}…）",
+            )
         }
         AppLog.i(TAG, "$label 校验通过 size=$actualSize sha=${spec.sha256.take(12)}…")
     }

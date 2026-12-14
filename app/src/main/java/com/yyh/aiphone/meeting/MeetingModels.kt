@@ -16,6 +16,7 @@ enum class MeetingDialect(
     MANDARIN("普通话", AsrModelCatalog.STREAMING_ZIPFORMER_MULTI_ZH_ID),
     SICHUAN("四川话", AsrModelCatalog.SICHUAN_PARAFORMER_ID),
     CANTONESE("粤语", AsrModelCatalog.CANTONESE_WENETSPEECH_YUE_ID),
+    SENSE_VOICE("高精度", AsrModelCatalog.SENSE_VOICE_ID),
 }
 
 /** High-level lifecycle of a meeting session. */
@@ -107,6 +108,7 @@ data class MeetingMeta(
     val diarizationStatus: DiarizationStatus = DiarizationStatus.DISABLED,
     val segmentCount: Int = 0,
     val finalizeStage: FinalizeStage = FinalizeStage.STOPPED,
+    val expectedSpeakers: Int? = null,
     val error: String? = null,
     val schemaVersion: Int = MEETING_SCHEMA_VERSION,
 )

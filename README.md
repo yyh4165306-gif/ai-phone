@@ -40,7 +40,7 @@
   - 悬浮球按需加载开关、「立即显示悬浮球」按钮和 QS 磁贴说明。
   - Shizuku 状态与授权入口（纯可选）、按需 Shizuku 增强开关、Bixby 抢词开关。
 - **语音识别（端侧）**：麦克风权限、sherpa-onnx 模型下载/进度/校验/删除、语音输入测试；Bixby 开关旁显示就绪条件。
-- **手动测试 / 执行**：输入目标后点「运行测试」直接启动 Agent。设置页显示 Agent 状态（执行中、等待人工确认、已完成、失败）、步数、最近动作，并提供暂停、继续、终止按钮。
+- **手动测试 / 执行**：输入目标后点「运行测试」，App 先回桌面再启动 Agent。设置页显示 Agent 状态（执行中、等待人工确认、已完成、失败）、步数、最近动作，并提供暂停、继续、终止按钮。
 - **调试**：抓取当前界面（只抓 AI Phone 自己）、截屏测试、应用内实时日志、崩溃日志、一键导出诊断包（自动隐藏 API Key）、Tasker/调试广播 token 与用法说明，不需要 adb。
 
 ## 无障碍开启方式
@@ -116,7 +116,7 @@ adb shell pm grant com.yyh.aiphone android.permission.WRITE_SECURE_SETTINGS
 
 ### 启动方式
 
-- **设置页手动测试**：打开 App →「手动测试」→ 输入目标（例如 `打开微信给温水瓶奏奏发送消息说你好`）→「运行测试」。
+- **设置页手动测试**：打开 App →「手动测试」→ 输入目标（例如 `打开微信给温水瓶奏奏发送消息说你好`）→「运行测试」。App 会先回到桌面再启动 Agent，避免把 AI Phone 自己的设置页当成目标界面；随后自动打开目标 App。
 - **Tasker / 调试广播**：`com.yyh.aiphone.RUN_GOAL`，extras 为 `goal`（≤1000 字）和 `token`（设置页「调试与诊断」里显示的 32 位随机 token，首次启动生成）。未授权的 token 会被拒绝。
   ```bash
   adb shell am broadcast -a com.yyh.aiphone.RUN_GOAL \

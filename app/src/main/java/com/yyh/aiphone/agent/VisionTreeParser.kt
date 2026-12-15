@@ -17,8 +17,10 @@ object VisionTreeParser {
     internal const val EDIT_HALF_SIZE_PX = 40
     internal const val DEFAULT_HALF_SIZE_PX = 28
 
+    // The prompt shows `[n] 文本 (类型, x,y)`; models often copy the literal "n" instead of
+    // numbering, so the index must not require digits. Missing brackets are tolerated too.
     private val LINE_REGEX = Regex(
-        """^\[\s*\d+\s*]\s*(.*?)\s*\(\s*([A-Za-z]+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*\)\s*$""",
+        """^(?:\[\s*[^\]\s]{1,12}\s*]\s*)?(.*?)\s*\(\s*([A-Za-z]+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*\)\s*$""",
     )
 
     /** Returns null for EMPTY replies or when no line matches the documented format. */

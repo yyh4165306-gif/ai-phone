@@ -168,12 +168,8 @@ object AccessibilityScreenCapture {
     }
 
     private fun scaleDown(bitmap: Bitmap, maxWidth: Int): Bitmap {
-        val longest = maxOf(bitmap.width, bitmap.height)
-        val limit = maxWidth.coerceAtLeast(1)
-        if (longest <= limit) return bitmap
-        val scale = limit.toFloat() / longest
-        val width = (bitmap.width * scale).toInt().coerceAtLeast(1)
-        val height = (bitmap.height * scale).toInt().coerceAtLeast(1)
+        val (width, height) = ScreenshotScaling.fitWidth(bitmap.width, bitmap.height, maxWidth)
+        if (width == bitmap.width && height == bitmap.height) return bitmap
         return Bitmap.createScaledBitmap(bitmap, width, height, true)
     }
 

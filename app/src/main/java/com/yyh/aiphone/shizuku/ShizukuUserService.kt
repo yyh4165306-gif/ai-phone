@@ -2,6 +2,7 @@ package com.yyh.aiphone.shizuku
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import com.yyh.aiphone.service.ScreenshotScaling
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 
@@ -109,12 +110,8 @@ class ShizukuUserService : IShizukuUserService.Stub() {
     }
 
     private fun scaleDown(bitmap: Bitmap, maxWidth: Int): Bitmap {
-        val limit = maxWidth.coerceAtLeast(1)
-        val longest = maxOf(bitmap.width, bitmap.height)
-        if (longest <= limit) return bitmap
-        val scale = limit.toFloat() / longest
-        val width = (bitmap.width * scale).toInt().coerceAtLeast(1)
-        val height = (bitmap.height * scale).toInt().coerceAtLeast(1)
+        val (width, height) = ScreenshotScaling.fitWidth(bitmap.width, bitmap.height, maxWidth)
+        if (width == bitmap.width && height == bitmap.height) return bitmap
         return Bitmap.createScaledBitmap(bitmap, width, height, true)
     }
 

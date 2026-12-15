@@ -401,11 +401,12 @@ class OpenAiClient(
 
     private fun visionPrompt(width: Int, height: Int): String = """
         你是 Android GUI Agent 的视觉感知模块。请阅读这张手机截图（${width}x${height}），只输出当前界面的元素列表，不要解释。
-        每行格式：
-        [n] 文本 (类型, x,y)
+        每行格式（方括号里写从 1 开始的递增数字）：
+        [1] 文本 (类型, x,y)
         - 文本：按钮/输入框/列表项的可见文字；没有文字时用极简图标描述
         - 类型：Click / Edit / Scroll / Text / Image
         - x,y：元素中心坐标，归一化到 0~999（x = 中心x / 宽度 * 999，y = 中心y / 高度 * 999）
+        只列出画面中真实清晰可见的元素，不要猜测或补全未显示的图标。
         最多 40 行；若界面全黑或没有内容，只输出 EMPTY。
     """.trimIndent()
 
@@ -433,7 +434,7 @@ class OpenAiClient(
         private const val MIN_REASONING_ELEMENT_LINES = 3
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val ELEMENT_LINE_REGEX =
-            Regex("""^\[\d+]\s+.+?\(\s*[A-Za-z]+\s*,\s*\d+\s*,\s*\d+\s*\)$""")
+            Regex("""^(?:\[\s*[^\]\s]{1,12}\s*]\s*)?(.+?)\(\s*[A-Za-z]+\s*,\s*\d+\s*,\s*\d+\s*\)$""")
         private const val VISION_SYSTEM_PROMPT = "只输出最终元素列表，不要输出思考过程或解释。"
 
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()

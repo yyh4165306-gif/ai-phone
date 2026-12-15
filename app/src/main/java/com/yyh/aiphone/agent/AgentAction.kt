@@ -47,6 +47,18 @@ sealed interface AgentAction {
         }
 
         /**
+         * Repairs a common small-model typo such as `{"action":"tap","id":13"}` where the number
+         * is followed by a stray quote. Without this the quote opens an unterminated string and
+         * the brace scanner never finds the object, even though the intent is unambiguous.
+         */
+        private val NUMBER_TRAILING_QUOTE = Regex(
+            """("(?:id|x|y|ms)"\s*:\s*-?\d+)"(?=\s*[},])""",
+        )
+
+        private fun sanitize(raw: String): String =
+            NUMBER_TRAILING_QUOTE.replace(raw, "$1")
+
+        /**
          * Scans every balanced `{…}` block in the reply and returns the first one that parses to a
          * valid action. This tolerates models that wrap the action in prose or show a few example
          * objects before the real answer.
@@ -56,18 +68,19 @@ sealed interface AgentAction {
          */
         fun parse(raw: String): AgentAction? {
             if (raw.isBlank()) return null
-            var start = raw.indexOf('{')
+            val text = sanitize(raw)
+            var start = text.indexOf('{')
             while (start >= 0) {
-                val end = matchingBrace(raw, start)
+                val end = matchingBrace(text, start)
                 if (end > start) {
                     val root = runCatching {
-                        json.parseToJsonElement(raw.substring(start, end + 1))
+                        json.parseToJsonElement(text.substring(start, end + 1))
                     }.getOrNull() as? JsonObject
                     if (root != null) {
                         parseObject(root)?.let { return it }
                     }
                 }
-                start = raw.indexOf('{', start + 1)
+                start = text.indexOf('{', start + 1)
             }
             return null
         }

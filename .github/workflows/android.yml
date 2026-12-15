@@ -52,9 +52,9 @@ jobs:
 
       - name: Compute monotonic version
         run: |
-          # +4 keeps the next CI build above the local 0.4.532 hotfix already installed on
-          # the test phone. CI run_number is monotonic, so later builds keep increasing.
-          VC=$((504 + ${{ github.run_number }}))
+          # Keep the next CI build above local hotfixes installed on the test phone
+          # (local builds reached 0.4.537). CI run_number is monotonic from here.
+          VC=$((507 + ${{ github.run_number }}))
           echo "APP_VERSION_CODE=$VC" >> "$GITHUB_ENV"
           echo "APP_VERSION_NAME=0.4.$VC" >> "$GITHUB_ENV"
 

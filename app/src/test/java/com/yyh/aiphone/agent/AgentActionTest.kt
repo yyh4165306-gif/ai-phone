@@ -150,6 +150,18 @@ class AgentActionTest {
     }
 
     @Test
+    fun `repairs a stray quote after numeric fields`() {
+        assertEquals(
+            AgentAction.Tap(13),
+            AgentAction.parse("{\"action\":\"tap\",\"id\":13\"}"),
+        )
+        assertEquals(
+            AgentAction.TapXy(550, 260),
+            AgentAction.parse("{\"action\":\"tap_xy\",\"x\":550\",\"y\":260\"}"),
+        )
+    }
+
+    @Test
     fun `returns null for malformed or unknown input`() {
         assertNull(AgentAction.parse(""))
         assertNull(AgentAction.parse("no json here"))

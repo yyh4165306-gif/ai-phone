@@ -120,6 +120,12 @@ class AccessibilityActionExecutor(private val service: TriggerAccessibilityServi
     private suspend fun tapNormalized(x: Int, y: Int, snapshot: ScreenSnapshot): Boolean {
         val px = normToPixel(x, snapshot.width)
         val py = normToPixel(y, snapshot.height)
+        AppLog.i(
+            TAG,
+            "tap_xy norm=($x,$y) -> px=($px,$py) snapshot=" +
+                "${snapshot.width}x${snapshot.height} source=${snapshot.source} " +
+                "screen=${screenWidth()}x${screenHeight()}",
+        )
         if (!tapPixels(px, py)) return false
         delay(TAP_SETTLE_MS)
         return true

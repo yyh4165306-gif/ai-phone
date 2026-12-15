@@ -143,6 +143,24 @@ class VisionTreeParserTest {
     }
 
     @Test
+    fun `accepts literal n placeholders and unnumbered element lines`() {
+        val raw = """
+            [n] 37g (Click, 550,260)
+            [n] 找能量 (Click, 880,660)
+            返回 (Click, 50,70)
+        """.trimIndent()
+
+        val snapshot = VisionTreeParser.parse(raw, 1080, 2316)
+
+        assertNotNull(snapshot)
+        requireNotNull(snapshot)
+        assertEquals(3, snapshot.nodes.size)
+        assertEquals(listOf("37g", "找能量", "返回"), snapshot.nodes.map { it.text })
+        assertEquals(listOf(1, 2, 3), snapshot.nodes.map { it.index })
+        assertTrue(snapshot.nodes.all { it.clickable })
+    }
+
+    @Test
     fun `caps nodes at forty and marks the snapshot truncated`() {
         val raw = (1..45).joinToString("\n") { index ->
             "[$index] 节点$index (Click, ${index * 10},${index * 10})"

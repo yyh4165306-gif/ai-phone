@@ -1255,14 +1255,21 @@ class AgentStateMachine(
             title = "视觉兜底",
             detail = "正在识别截图…",
         )
-        // Exactly one vision request per fallback attempt. Real display metrics are used so the
-        // model's 0..999 coordinates map to the actual screen, not the scaled JPEG.
+        // Tell the model the dimensions of the JPEG it actually receives. Passing the display
+        // metrics here made models estimate pixel centres on the scaled image and divide by the
+        // display width (e.g. 720/1080), shifting every coordinate up-left. Coordinates are
+        // normalized 0..999, so the parser still maps them onto the real display below.
         val result = openAiClient.describeScreenshot(
             config = config,
             jpeg = screenshot.jpeg,
-            width = width,
-            height = height,
+            width = screenshot.width,
+            height = screenshot.height,
             maxTokens = VISION_MAX_TOKENS,
+        )
+        AppLog.i(
+            TAG,
+            "视觉截图尺寸 jpeg=${screenshot.width}x${screenshot.height} " +
+                "screen=${width}x$height",
         )
         val text = result.getOrNull()?.trim().orEmpty()
         val error = result.exceptionOrNull()

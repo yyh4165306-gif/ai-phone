@@ -257,8 +257,8 @@ fun MeetingDetailScreen(
                         meta = meta,
                         deleting = state.deleting,
                         reprocessing = state.reprocessing,
-                        senseVoiceReady = state.senseVoiceReady,
-                        onReprocessSenseVoice = viewModel::reprocessWithSenseVoice,
+                        flagshipReady = state.flagshipReady,
+                        onReprocessFlagship = viewModel::reprocessWithFlagship,
                         onDeleteAudio = { showDeleteAudioDialog = true },
                         onDeleteMeeting = { showDeleteMeetingDialog = true },
                     )
@@ -585,8 +585,8 @@ private fun FilesTab(
     meta: MeetingMeta,
     deleting: Boolean,
     reprocessing: Boolean,
-    senseVoiceReady: Boolean,
-    onReprocessSenseVoice: (Int?) -> Unit,
+    flagshipReady: Boolean,
+    onReprocessFlagship: (Int?) -> Unit,
     onDeleteAudio: () -> Unit,
     onDeleteMeeting: () -> Unit,
 ) {
@@ -638,20 +638,21 @@ private fun FilesTab(
                         }
                     }
                     Button(
-                        onClick = { onReprocessSenseVoice(selectedSpeakers) },
-                        enabled = !busy && senseVoiceReady,
+                        onClick = { onReprocessFlagship(selectedSpeakers) },
+                        enabled = !busy && flagshipReady,
                     ) {
                         Text(
                             if (reprocessing) {
-                                "正在用高精度模型重新转写…"
+                                "正在用旗舰模型重新转写…"
                             } else {
-                                "用高精度模型重新转写"
+                                "用旗舰模型重新转写"
                             },
                         )
                     }
-                    if (!senseVoiceReady) {
+                    if (!flagshipReady) {
                         Text(
-                            text = "如需用 SenseVoice 高精度模型重新转写，请先在会议助手主页下载「高精度」模型。",
+                            text = "如需用 Fun-ASR-Nano 旗舰全国方言模型重新转写，" +
+                                "请先在会议助手主页下载「旗舰 · 全国方言高精度」模型。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

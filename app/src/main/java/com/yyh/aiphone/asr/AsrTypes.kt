@@ -20,6 +20,7 @@ enum class AsrModelFamily {
     OFFLINE_PARAFORMER,
     OFFLINE_WENET_CTC,
     OFFLINE_SENSE_VOICE,
+    OFFLINE_FUNASR_NANO,
 }
 
 /**

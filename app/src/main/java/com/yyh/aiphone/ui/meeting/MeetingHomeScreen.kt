@@ -56,10 +56,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.yyh.aiphone.agent.AgentStatus
 import com.yyh.aiphone.asr.AsrModelPhase
+import com.yyh.aiphone.asr.AsrModelStatus
 import com.yyh.aiphone.meeting.DiarizationModelPhase
+import com.yyh.aiphone.meeting.MeetingDeviceTier
 import com.yyh.aiphone.meeting.MeetingDialect
+import com.yyh.aiphone.meeting.MeetingDialectGroup
 import com.yyh.aiphone.meeting.MeetingForegroundService
 import com.yyh.aiphone.meeting.MeetingListEntry
+import com.yyh.aiphone.meeting.MeetingModelKind
+import com.yyh.aiphone.meeting.MeetingModelRegistry
 import com.yyh.aiphone.meeting.MeetingPhase
 import com.yyh.aiphone.meeting.MeetingSessionBus
 import com.yyh.aiphone.meeting.MeetingSessionState
@@ -89,13 +94,22 @@ fun MeetingHomeScreen(
     val storageStats by viewModel.storageStats.collectAsStateWithLifecycle()
     val agentState by settingsViewModel.agentState.collectAsStateWithLifecycle()
 
+    val deviceTier by viewModel.deviceTier.collectAsStateWithLifecycle()
     var dialectName by rememberSaveable { mutableStateOf(MeetingDialect.MANDARIN.name) }
     val dialect = remember(dialectName) {
         runCatching { MeetingDialect.valueOf(dialectName) }
             .getOrDefault(MeetingDialect.MANDARIN)
     }
-    val modelStatusFlow = remember(dialect) { viewModel.modelStatus(dialect) }
-    val modelStatus by modelStatusFlow.collectAsStateWithLifecycle()
+    val selectedModelKind = remember(dialect, deviceTier) {
+        MeetingModelRegistry.modelKindFor(dialect, deviceTier)
+    }
+    val modelStatus: AsrModelStatus? = if (selectedModelKind != null) {
+        val flow = remember(selectedModelKind) { viewModel.modelStatus(selectedModelKind) }
+        val status by flow.collectAsStateWithLifecycle()
+        status
+    } else {
+        null
+    }
 
     LaunchedEffect(Unit) {
         viewModel.refreshModels()
@@ -122,14 +136,16 @@ fun MeetingHomeScreen(
     }
 
     val startMeeting: () -> Unit = {
+        val modelKind = selectedModelKind
         when {
             MeetingSessionBus.isActive -> openActiveSession()
-            !modelStatus.isReady -> showMessage("请先下载${dialect.displayName}模型")
+            modelKind == null -> showMessage("「${dialect.displayName}」需要旗舰档 Fun-ASR-Nano 模型")
+            modelStatus?.isReady != true -> showMessage("请先下载「${modelKind.shortName}」模型")
             isAgentActive(agentState.status) ->
                 showMessage("手机助手正在执行任务，请等待任务结束后再开始会议")
 
             else -> {
-                runCatching { MeetingForegroundService.start(context, dialect) }
+                runCatching { MeetingForegroundService.start(context, dialect, modelKind) }
                     .onSuccess { onOpenSession(null) }
                     .onFailure {
                         showMessage("无法开始会议：${it.message ?: "未知错误"}")
@@ -190,51 +206,132 @@ fun MeetingHomeScreen(
                 )
             }
 
-            MeetingSectionCard(title = "选择方言") {
+            MeetingSectionCard(title = "设备档位") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    MeetingDialect.values().forEach { option ->
+                    MeetingDeviceTier.values().forEach { option ->
                         FilterChip(
-                            selected = dialect == option,
-                            onClick = { dialectName = option.name },
+                            selected = deviceTier == option,
+                            onClick = {
+                                viewModel.selectDeviceTier(option)
+                                if (option == MeetingDeviceTier.MIDRANGE &&
+                                    dialect.requiresFlagship
+                                ) {
+                                    dialectName = MeetingDialect.MANDARIN.name
+                                }
+                            },
                             label = { Text(option.displayName) },
                         )
                     }
                 }
                 Text(
+                    text = deviceTier.summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            MeetingSectionCard(title = "选择方言 / 口音") {
+                DialectGroupRow(
+                    group = MeetingDialectGroup.PRIMARY,
+                    selected = dialect,
+                    onSelect = { option ->
+                        dialectName = option.name
+                        if (option.requiresFlagship &&
+                            deviceTier != MeetingDeviceTier.FLAGSHIP
+                        ) {
+                            viewModel.selectDeviceTier(MeetingDeviceTier.FLAGSHIP)
+                        }
+                    },
+                )
+                DialectGroupRow(
+                    group = MeetingDialectGroup.FAMILY,
+                    selected = dialect,
+                    onSelect = { option ->
+                        dialectName = option.name
+                        if (option.requiresFlagship &&
+                            deviceTier != MeetingDeviceTier.FLAGSHIP
+                        ) {
+                            viewModel.selectDeviceTier(MeetingDeviceTier.FLAGSHIP)
+                        }
+                    },
+                )
+                DialectGroupRow(
+                    group = MeetingDialectGroup.REGION,
+                    selected = dialect,
+                    onSelect = { option ->
+                        dialectName = option.name
+                        if (option.requiresFlagship &&
+                            deviceTier != MeetingDeviceTier.FLAGSHIP
+                        ) {
+                            viewModel.selectDeviceTier(MeetingDeviceTier.FLAGSHIP)
+                        }
+                    },
+                )
+                Text(
                     text = "模型只在点击下载后安装，不会自动联网下载。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (dialect == MeetingDialect.SICHUAN) {
+                if (deviceTier == MeetingDeviceTier.FLAGSHIP) {
                     Text(
-                        text = "四川话采用独立中文 Paraformer 兼容模型，对四川口音普通话效果较好；" +
-                            "纯方言词汇可能识别有限。",
+                        text = "旗舰档使用 Fun-ASR-Nano：支持吴语、粤语、闽语、客家话、赣语、湘语、" +
+                            "晋语 7 大方言，并覆盖河南、陕西、湖北、四川、重庆、云南、贵州、" +
+                            "广东、广西等 26 个地区口音。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                } else if (dialect == MeetingDialect.SENSE_VOICE) {
+                } else {
                     Text(
-                        text = "高精度离线模型（SenseVoice-Small），自带标点与数字规范化，" +
-                            "支持普通话、口音及中英混杂。",
+                        text = "中端档使用轻量模型：仅提供普通话、粤语和四川口音兼容；" +
+                            "选择其他方言会自动切换到旗舰档。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (dialect == MeetingDialect.SICHUAN &&
+                    selectedModelKind == MeetingModelKind.SICHUAN
+                ) {
+                    Text(
+                        text = "四川口音在中端档使用中文 Paraformer 兼容模型，不是专门的四川话模型；" +
+                            "需要更好的方言识别请切换到旗舰档 Fun-ASR-Nano。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
 
-            MeetingModelCard(
-                dialect = dialect,
-                status = modelStatus,
-                onDownload = { viewModel.downloadModel(dialect) },
-                onCancel = { viewModel.cancelModelDownload(dialect) },
-                onVerify = { viewModel.verifyModel(dialect) },
-                onDelete = { viewModel.deleteModel(dialect) },
-            )
+            val modelKind = selectedModelKind
+            if (modelKind == null) {
+                MeetingSectionCard(title = "当前模型") {
+                    Text(
+                        text = "「${dialect.displayName}」需要旗舰档 Fun-ASR-Nano 全国方言模型。",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Button(
+                        onClick = { viewModel.selectDeviceTier(MeetingDeviceTier.FLAGSHIP) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("切换到旗舰档")
+                    }
+                }
+            } else {
+                MeetingModelCard(
+                    modelKind = modelKind,
+                    status = modelStatus ?: AsrModelStatus(
+                        phase = AsrModelPhase.NOT_DOWNLOADED,
+                        modelId = modelKind.modelId,
+                    ),
+                    onDownload = { viewModel.downloadModel(modelKind) },
+                    onCancel = { viewModel.cancelModelDownload(modelKind) },
+                    onVerify = { viewModel.verifyModel(modelKind) },
+                    onDelete = { viewModel.deleteModel(modelKind) },
+                )
+            }
 
             MeetingDiarizationCard(
                 status = diarization,
@@ -261,22 +358,27 @@ fun MeetingHomeScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
+                    val ready = modelStatus?.isReady == true && selectedModelKind != null
                     Button(
                         onClick = onStartClick,
-                        enabled = modelStatus.isReady && !agentBusy,
+                        enabled = ready && !agentBusy,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            if (modelStatus.isReady) {
-                                "开始记录 · ${dialect.displayName}"
+                            if (ready && selectedModelKind != null) {
+                                "开始记录 · ${dialect.chipLabel} · ${selectedModelKind.shortName}"
                             } else {
-                                "开始记录（请先下载模型）"
+                                "开始记录（请先准备模型）"
                             },
                         )
                     }
-                    if (!modelStatus.isReady) {
+                    if (!ready) {
                         Text(
-                            text = "请先下载${dialect.displayName}语音模型，再开始会议。",
+                            text = if (selectedModelKind == null) {
+                                "请切换到旗舰档并下载 Fun-ASR-Nano 模型。"
+                            } else {
+                                "请先下载「${selectedModelKind.shortName}」语音模型，再开始会议。"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                         )
@@ -369,8 +471,8 @@ private fun ActiveSessionBanner(
 
 @Composable
 private fun MeetingModelCard(
-    dialect: MeetingDialect,
-    status: com.yyh.aiphone.asr.AsrModelStatus,
+    modelKind: MeetingModelKind,
+    status: AsrModelStatus,
     onDownload: () -> Unit,
     onCancel: () -> Unit,
     onVerify: () -> Unit,
@@ -388,7 +490,12 @@ private fun MeetingModelCard(
         AsrModelPhase.NOT_DOWNLOADED -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
-    MeetingSectionCard(title = "当前方言模型 · ${dialect.displayName}") {
+    MeetingSectionCard(title = "当前模型 · ${modelKind.displayName}") {
+        Text(
+            text = modelDescription(modelKind),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -402,7 +509,7 @@ private fun MeetingModelCard(
             )
             Spacer(Modifier.weight(1f))
             Text(
-                text = modelSizeHint(dialect),
+                text = modelSizeHint(modelKind),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -459,9 +566,9 @@ private fun MeetingModelCard(
             }
         }
 
-        if (dialect == MeetingDialect.MANDARIN) {
+        if (modelKind == MeetingModelKind.MANDARIN) {
             Text(
-                text = "普通话模型与手机助手的语音输入共享，不能在会议页删除。" +
+                text = "普通话轻量模型与手机助手的语音输入共享，不能在会议页删除。" +
                     "如需管理，请到手机助手设置。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -470,7 +577,7 @@ private fun MeetingModelCard(
             status.phase == AsrModelPhase.ERROR
         ) {
             TextButton(onClick = onDelete) {
-                Text("删除${dialect.displayName}模型", color = MaterialTheme.colorScheme.error)
+                Text("删除${modelKind.shortName}模型", color = MaterialTheme.colorScheme.error)
             }
         }
     }
@@ -647,6 +754,39 @@ private fun MeetingListItem(
 }
 
 @Composable
+private fun DialectGroupRow(
+    group: MeetingDialectGroup,
+    selected: MeetingDialect,
+    onSelect: (MeetingDialect) -> Unit,
+) {
+    val options = remember(group) {
+        MeetingDialect.values().filter { it.selectable && it.group == group }
+    }
+    if (options.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = group.label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            options.forEach { option ->
+                FilterChip(
+                    selected = selected == option,
+                    onClick = { onSelect(option) },
+                    label = { Text(option.chipLabel) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun MeetingSectionCard(
     title: String,
     content: @Composable ColumnScope.() -> Unit,
@@ -673,11 +813,26 @@ private fun StatusDot(color: Color) {
     }
 }
 
-private fun modelSizeHint(dialect: MeetingDialect): String = when (dialect) {
-    MeetingDialect.MANDARIN -> "约 62 MB"
-    MeetingDialect.SICHUAN -> "约 78 MB"
-    MeetingDialect.CANTONESE -> "约 117 MB"
-    MeetingDialect.SENSE_VOICE -> "约 228 MB"
+private fun modelSizeHint(kind: MeetingModelKind): String = when (kind) {
+    MeetingModelKind.FUNASR_NANO -> "约 265 MB"
+    MeetingModelKind.MANDARIN -> "约 62 MB"
+    MeetingModelKind.SICHUAN -> "约 78 MB"
+    MeetingModelKind.CANTONESE -> "约 117 MB"
+    MeetingModelKind.SENSE_VOICE -> "约 228 MB"
+}
+
+private fun modelDescription(kind: MeetingModelKind): String = when (kind) {
+    MeetingModelKind.FUNASR_NANO ->
+        "旗舰档 Fun-ASR-Nano：支持吴语、粤语、闽语、客家话、赣语、湘语、晋语 7 大方言，" +
+            "覆盖 26 个地区口音，针对远场/噪声会议优化；下载约 265MB，建议 8GB+ 内存。"
+
+    MeetingModelKind.SICHUAN ->
+        "中端档四川口音兼容：中文 Paraformer 通用模型，对四川口音普通话效果较好，" +
+            "不是专门的四川话声学模型；需要更强的方言能力请切到旗舰档。"
+
+    MeetingModelKind.CANTONESE -> "中端档粤语轻量模型（Wenet CTC，离线）。"
+    MeetingModelKind.MANDARIN -> "中端档普通话轻量流式模型，与手机助手语音输入共享。"
+    MeetingModelKind.SENSE_VOICE -> "旧版 SenseVoice 通用高精度模型，仅用于兼容旧会议。"
 }
 
 private fun isAgentActive(status: AgentStatus): Boolean =

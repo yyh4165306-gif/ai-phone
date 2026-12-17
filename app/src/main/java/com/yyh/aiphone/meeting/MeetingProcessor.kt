@@ -49,11 +49,11 @@ class MeetingProcessor(
 
     /**
      * Re-runs diarization, ASR and summary on an already-recorded meeting (optionally switching
-     * [dialectOverride] before processing). Returns false if the meeting is missing or active.
+     * [modelKindOverride] before processing). Returns false if the meeting is missing or active.
      */
     suspend fun reprocess(
         meetingId: String,
-        dialectOverride: MeetingDialect? = null,
+        modelKindOverride: MeetingModelKind? = null,
         expectedSpeakers: Int? = null,
     ): Boolean {
         if (!MeetingRepository.isValidMeetingId(meetingId)) return false
@@ -64,7 +64,9 @@ class MeetingProcessor(
         }
         updateMeta(meetingId) { current ->
             current.copy(
-                dialect = dialectOverride ?: current.dialect,
+                modelKind = modelKindOverride
+                    ?: current.modelKind
+                    ?: MeetingModelRegistry.defaultModelKind(current.dialect),
                 expectedSpeakers = expectedSpeakers,
             )
         }
@@ -205,10 +207,11 @@ class MeetingProcessor(
                 "turns=${diarization.turns.size}",
         )
 
+        val modelKind = meta.modelKind ?: MeetingModelRegistry.defaultModelKind(meta.dialect)
         val transcription = transcriber.transcribe(
             samples = samples,
-            dialect = meta.dialect,
-            modelDir = modelRegistry.modelDir(meta.dialect),
+            modelKind = modelKind,
+            modelDir = modelRegistry.modelDir(modelKind),
             turns = diarization.turns,
         )
         val transcript = MeetingTranscript(

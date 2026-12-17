@@ -38,7 +38,7 @@ class MeetingTranscriber {
 
     fun transcribe(
         samples: FloatArray,
-        dialect: MeetingDialect,
+        modelKind: MeetingModelKind,
         modelDir: File,
         turns: List<DiarizationTurn>,
     ): TranscriptionResult {
@@ -47,12 +47,13 @@ class MeetingTranscriber {
         val effectiveTurns = effectiveTurns(turns, durationMs)
         if (effectiveTurns.isEmpty()) return TranscriptionResult(emptyList(), emptyList())
 
-        val segments = when (dialect) {
-            MeetingDialect.MANDARIN -> transcribeMandarin(samples, modelDir, effectiveTurns)
-            MeetingDialect.SICHUAN,
-            MeetingDialect.CANTONESE,
-            MeetingDialect.SENSE_VOICE,
-            -> transcribeOffline(samples, dialect, modelDir, effectiveTurns)
+        val segments = when (modelKind) {
+            MeetingModelKind.MANDARIN -> transcribeMandarin(samples, modelDir, effectiveTurns)
+            MeetingModelKind.SICHUAN,
+            MeetingModelKind.CANTONESE,
+            MeetingModelKind.FUNASR_NANO,
+            MeetingModelKind.SENSE_VOICE,
+            -> transcribeOffline(samples, modelKind, modelDir, effectiveTurns)
         }
         val merged = mergeAdjacent(segments)
         return TranscriptionResult(segments = merged, speakers = buildSpeakers(merged))
@@ -129,11 +130,11 @@ class MeetingTranscriber {
     }
 
     internal fun resolveOfflineModelFiles(
-        dialect: MeetingDialect,
+        modelKind: MeetingModelKind,
         modelDir: File,
     ): OfflineAsrModelFiles {
-        require(dialect != MeetingDialect.MANDARIN) {
-            "普通话使用流式模型，不需要离线 Paraformer/Wenet 配置"
+        require(modelKind != MeetingModelKind.MANDARIN) {
+            "普通话流式模型不需要离线 Paraformer/Wenet/SenseVoice 配置"
         }
         val model = File(modelDir, OFFLINE_MODEL_FILE)
         val tokens = File(modelDir, TOKENS_FILE)
@@ -144,26 +145,28 @@ class MeetingTranscriber {
 
     /** Builds the exact offline recognizer config; exposed for JVM config tests. */
     internal fun buildOfflineRecognizerConfig(
-        dialect: MeetingDialect,
+        modelKind: MeetingModelKind,
         modelDir: File,
     ): OfflineRecognizerConfig {
-        val files = resolveOfflineModelFiles(dialect, modelDir)
-        val modelConfig = when (dialect) {
-            MeetingDialect.SICHUAN -> OfflineModelConfig(
+        val files = resolveOfflineModelFiles(modelKind, modelDir)
+        val modelConfig = when (modelKind) {
+            MeetingModelKind.SICHUAN -> OfflineModelConfig(
                 paraformer = OfflineParaformerModelConfig(model = files.model.absolutePath),
                 tokens = files.tokens.absolutePath,
                 numThreads = NUM_THREADS,
                 provider = "cpu",
             )
 
-            MeetingDialect.CANTONESE -> OfflineModelConfig(
+            MeetingModelKind.CANTONESE -> OfflineModelConfig(
                 wenetCtc = OfflineWenetCtcModelConfig(model = files.model.absolutePath),
                 tokens = files.tokens.absolutePath,
                 numThreads = NUM_THREADS,
                 provider = "cpu",
             )
 
-            MeetingDialect.SENSE_VOICE -> OfflineModelConfig(
+            MeetingModelKind.FUNASR_NANO,
+            MeetingModelKind.SENSE_VOICE,
+            -> OfflineModelConfig(
                 senseVoice = OfflineSenseVoiceModelConfig(
                     model = files.model.absolutePath,
                     language = "auto",
@@ -174,7 +177,7 @@ class MeetingTranscriber {
                 provider = "cpu",
             )
 
-            MeetingDialect.MANDARIN -> throw IllegalArgumentException("普通话使用流式识别配置")
+            MeetingModelKind.MANDARIN -> throw IllegalArgumentException("普通话使用流式识别配置")
         }
         return OfflineRecognizerConfig(
             featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = FEATURE_DIM),
@@ -221,13 +224,13 @@ class MeetingTranscriber {
 
     private fun transcribeOffline(
         samples: FloatArray,
-        dialect: MeetingDialect,
+        modelKind: MeetingModelKind,
         modelDir: File,
         turns: List<DiarizationTurn>,
     ): List<TranscriptSegment> {
         val recognizer = OfflineRecognizer(
             null,
-            buildOfflineRecognizerConfig(dialect, modelDir),
+            buildOfflineRecognizerConfig(modelKind, modelDir),
         )
         return try {
             turns.mapIndexedNotNull { index, turn ->

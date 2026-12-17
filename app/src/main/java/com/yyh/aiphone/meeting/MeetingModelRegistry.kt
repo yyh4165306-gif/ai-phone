@@ -1,9 +1,9 @@
 package com.yyh.aiphone.meeting
 
 import android.content.Context
+import com.yyh.aiphone.asr.AsrModelCatalog
 import com.yyh.aiphone.asr.AsrModelManager
 import com.yyh.aiphone.asr.AsrModelSpec
-import com.yyh.aiphone.asr.AsrModelCatalog
 import com.yyh.aiphone.asr.AsrModelStatus
 import java.io.File
 import kotlinx.coroutines.flow.StateFlow
@@ -11,9 +11,10 @@ import kotlinx.coroutines.flow.StateFlow
 /**
  * Owns the ASR model managers used by meeting transcription.
  *
- * Mandarin reuses the app-wide Bixby/voice-capture manager so the model is downloaded and
- * installed only once. Sichuan and Cantonese get independent managers, but nothing is
- * downloaded automatically; the settings/meeting UI must call `download()` explicitly.
+ * Models are keyed by [MeetingModelKind], not by dialect: the flagship Fun-ASR-Nano model is
+ * shared by every dialect/region it covers, while the compact models are shared by their one
+ * dialect. Mandarin keeps using the app-wide Bixby/voice-capture manager so the 62 MB model is
+ * installed only once. Nothing is downloaded automatically.
  */
 class MeetingModelRegistry(
     context: Context,
@@ -23,11 +24,12 @@ class MeetingModelRegistry(
     },
 ) {
 
-    private val managers: Map<MeetingDialect, AsrModelManager> = mapOf(
-        MeetingDialect.MANDARIN to mandarinManager,
-        MeetingDialect.SICHUAN to managerFactory(modelSpec(MeetingDialect.SICHUAN)),
-        MeetingDialect.CANTONESE to managerFactory(modelSpec(MeetingDialect.CANTONESE)),
-        MeetingDialect.SENSE_VOICE to managerFactory(modelSpec(MeetingDialect.SENSE_VOICE)),
+    private val managers: Map<MeetingModelKind, AsrModelManager> = mapOf(
+        MeetingModelKind.FUNASR_NANO to managerFactory(modelSpec(MeetingModelKind.FUNASR_NANO)),
+        MeetingModelKind.MANDARIN to mandarinManager,
+        MeetingModelKind.SICHUAN to managerFactory(modelSpec(MeetingModelKind.SICHUAN)),
+        MeetingModelKind.CANTONESE to managerFactory(modelSpec(MeetingModelKind.CANTONESE)),
+        MeetingModelKind.SENSE_VOICE to managerFactory(modelSpec(MeetingModelKind.SENSE_VOICE)),
     )
 
     init {
@@ -37,40 +39,58 @@ class MeetingModelRegistry(
         }
     }
 
-    fun manager(dialect: MeetingDialect): AsrModelManager = managers.getValue(dialect)
+    fun manager(kind: MeetingModelKind): AsrModelManager = managers.getValue(kind)
 
-    fun status(dialect: MeetingDialect): StateFlow<AsrModelStatus> = manager(dialect).status
+    fun status(kind: MeetingModelKind): StateFlow<AsrModelStatus> = manager(kind).status
 
-    fun isReady(dialect: MeetingDialect): Boolean = manager(dialect).isReady()
+    fun isReady(kind: MeetingModelKind): Boolean = manager(kind).isReady()
 
-    fun modelDir(dialect: MeetingDialect): File = manager(dialect).installedDir()
+    fun modelDir(kind: MeetingModelKind): File = manager(kind).installedDir()
 
-    /**
-     * Deletes a dialect-specific model. Mandarin is shared with Bixby voice capture, so it must
-     * be managed through the normal ASR settings flow and is rejected here.
-     */
-    fun deleteModel(dialect: MeetingDialect): Boolean {
-        if (!canDeleteModel(dialect)) return false
-        manager(dialect).delete()
+    /** Deletes one meeting-owned model. The shared Mandarin model is managed elsewhere. */
+    fun deleteModel(kind: MeetingModelKind): Boolean {
+        if (!canDeleteModel(kind)) return false
+        manager(kind).delete()
         return true
     }
 
     companion object {
-        fun modelSpec(dialect: MeetingDialect): AsrModelSpec = when (dialect) {
-            MeetingDialect.MANDARIN -> AsrModelCatalog.streamingZipformerMultiZhHans
-            MeetingDialect.SICHUAN -> AsrModelCatalog.sichuanParaformer
-            MeetingDialect.CANTONESE -> AsrModelCatalog.cantoneseWenetSpeechYue
-            MeetingDialect.SENSE_VOICE -> AsrModelCatalog.senseVoice
+        /** Main models shown to users; [MeetingModelKind.SENSE_VOICE] is legacy-only. */
+        val primaryModelKinds: List<MeetingModelKind> = listOf(
+            MeetingModelKind.FUNASR_NANO,
+            MeetingModelKind.MANDARIN,
+            MeetingModelKind.SICHUAN,
+            MeetingModelKind.CANTONESE,
+        )
+
+        fun modelSpec(kind: MeetingModelKind): AsrModelSpec = when (kind) {
+            MeetingModelKind.FUNASR_NANO -> AsrModelCatalog.funAsrNano
+            MeetingModelKind.MANDARIN -> AsrModelCatalog.streamingZipformerMultiZhHans
+            MeetingModelKind.SICHUAN -> AsrModelCatalog.sichuanParaformer
+            MeetingModelKind.CANTONESE -> AsrModelCatalog.cantoneseWenetSpeechYue
+            MeetingModelKind.SENSE_VOICE -> AsrModelCatalog.senseVoice
         }
 
-        /** Mandarin is shared with [com.yyh.aiphone.AiPhoneApp.asrModelManager]. */
-        fun usesSharedMandarinManager(dialect: MeetingDialect): Boolean =
-            dialect == MeetingDialect.MANDARIN
+        /** Model kind used for old meeting metadata that predates explicit model selection. */
+        fun defaultModelKind(dialect: MeetingDialect): MeetingModelKind = when (dialect) {
+            MeetingDialect.MANDARIN -> MeetingModelKind.MANDARIN
+            MeetingDialect.SICHUAN -> MeetingModelKind.SICHUAN
+            MeetingDialect.CANTONESE -> MeetingModelKind.CANTONESE
+            MeetingDialect.SENSE_VOICE -> MeetingModelKind.SENSE_VOICE
+            else -> MeetingModelKind.FUNASR_NANO
+        }
 
-        /**
-         * Only models owned by the meeting feature may be deleted from it. Deleting Mandarin
-         * would break Bixby voice capture, so that operation stays in the shared ASR settings.
-         */
-        fun canDeleteModel(dialect: MeetingDialect): Boolean = !usesSharedMandarinManager(dialect)
+        /** Returns the model required for a dialect at the selected device tier, or null. */
+        fun modelKindFor(dialect: MeetingDialect, tier: MeetingDeviceTier): MeetingModelKind? =
+            dialect.modelKindFor(tier)
+
+        fun supportedDialects(tier: MeetingDeviceTier): List<MeetingDialect> =
+            MeetingDialect.values().filter { it.selectable && it.modelKindFor(tier) != null }
+
+        /** Mandarin is shared with [com.yyh.aiphone.AiPhoneApp.asrModelManager]. */
+        fun usesSharedMandarinManager(kind: MeetingModelKind): Boolean =
+            kind == MeetingModelKind.MANDARIN
+
+        fun canDeleteModel(kind: MeetingModelKind): Boolean = !usesSharedMandarinManager(kind)
     }
 }

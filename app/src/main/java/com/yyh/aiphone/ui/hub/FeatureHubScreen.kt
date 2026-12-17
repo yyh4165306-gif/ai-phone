@@ -33,7 +33,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.yyh.aiphone.BuildConfig
 import com.yyh.aiphone.agent.AgentStatus
-import com.yyh.aiphone.meeting.MeetingDialect
+import com.yyh.aiphone.meeting.MeetingModelRegistry
 import com.yyh.aiphone.meeting.MeetingSessionBus
 import com.yyh.aiphone.meeting.MeetingSessionState
 import com.yyh.aiphone.service.RunMode
@@ -165,7 +165,7 @@ fun FeatureHubScreen(
             )
             HubInfoRow(
                 label = "模型",
-                value = "$readyModelCount/${MeetingDialect.values().size} 个方言模型已就绪 · " +
+                value = "$readyModelCount/${MeetingModelRegistry.primaryModelKinds.size} 个模型已就绪 · " +
                     "说话人分离${if (diarizationReady) "已就绪" else "未下载"}",
                 valueColor = if (readyModelCount > 0) successColor else warningColor,
             )

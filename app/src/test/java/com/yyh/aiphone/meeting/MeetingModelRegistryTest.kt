@@ -12,58 +12,90 @@ import org.junit.Test
 class MeetingModelRegistryTest {
 
     @Test
-    fun `dialects map to catalog models`() {
+    fun `model kinds map to catalog models`() {
+        assertSame(
+            AsrModelCatalog.funAsrNano,
+            MeetingModelRegistry.modelSpec(MeetingModelKind.FUNASR_NANO),
+        )
         assertSame(
             AsrModelCatalog.streamingZipformerMultiZhHans,
-            MeetingModelRegistry.modelSpec(MeetingDialect.MANDARIN),
+            MeetingModelRegistry.modelSpec(MeetingModelKind.MANDARIN),
         )
         assertSame(
             AsrModelCatalog.sichuanParaformer,
-            MeetingModelRegistry.modelSpec(MeetingDialect.SICHUAN),
+            MeetingModelRegistry.modelSpec(MeetingModelKind.SICHUAN),
         )
         assertSame(
             AsrModelCatalog.cantoneseWenetSpeechYue,
-            MeetingModelRegistry.modelSpec(MeetingDialect.CANTONESE),
+            MeetingModelRegistry.modelSpec(MeetingModelKind.CANTONESE),
         )
         assertSame(
             AsrModelCatalog.senseVoice,
-            MeetingModelRegistry.modelSpec(MeetingDialect.SENSE_VOICE),
+            MeetingModelRegistry.modelSpec(MeetingModelKind.SENSE_VOICE),
         )
-        assertEquals(
-            MeetingDialect.MANDARIN.modelId,
-            MeetingModelRegistry.modelSpec(MeetingDialect.MANDARIN).id,
-        )
+        MeetingModelKind.values().forEach { kind ->
+            assertEquals(kind.modelId, MeetingModelRegistry.modelSpec(kind).id)
+        }
     }
 
     @Test
     fun `mandarin shares the app-wide model`() {
-        assertTrue(MeetingModelRegistry.usesSharedMandarinManager(MeetingDialect.MANDARIN))
+        assertTrue(MeetingModelRegistry.usesSharedMandarinManager(MeetingModelKind.MANDARIN))
         assertSame(
             AsrModelCatalog.default,
-            MeetingModelRegistry.modelSpec(MeetingDialect.MANDARIN),
+            MeetingModelRegistry.modelSpec(MeetingModelKind.MANDARIN),
         )
     }
 
     @Test
-    fun `sichuan and cantonese use independent offline models`() {
-        val sichuan = MeetingModelRegistry.modelSpec(MeetingDialect.SICHUAN)
-        val cantonese = MeetingModelRegistry.modelSpec(MeetingDialect.CANTONESE)
-        val mandarin = MeetingModelRegistry.modelSpec(MeetingDialect.MANDARIN)
+    fun `sichuan cantonese and flagship use independent models`() {
+        val sichuan = MeetingModelRegistry.modelSpec(MeetingModelKind.SICHUAN)
+        val cantonese = MeetingModelRegistry.modelSpec(MeetingModelKind.CANTONESE)
+        val mandarin = MeetingModelRegistry.modelSpec(MeetingModelKind.MANDARIN)
+        val flagship = MeetingModelRegistry.modelSpec(MeetingModelKind.FUNASR_NANO)
 
         assertNotEquals(sichuan.id, cantonese.id)
         assertNotEquals(sichuan.id, mandarin.id)
         assertNotEquals(cantonese.id, mandarin.id)
+        assertNotEquals(flagship.id, mandarin.id)
         assertEquals(AsrModelFamily.OFFLINE_PARAFORMER, sichuan.family)
         assertEquals(AsrModelFamily.OFFLINE_WENET_CTC, cantonese.family)
-        assertFalse(MeetingModelRegistry.usesSharedMandarinManager(MeetingDialect.SICHUAN))
-        assertFalse(MeetingModelRegistry.usesSharedMandarinManager(MeetingDialect.CANTONESE))
+        assertEquals(AsrModelFamily.OFFLINE_FUNASR_NANO, flagship.family)
+        assertFalse(MeetingModelRegistry.usesSharedMandarinManager(MeetingModelKind.SICHUAN))
+        assertFalse(MeetingModelRegistry.usesSharedMandarinManager(MeetingModelKind.CANTONESE))
+        assertFalse(MeetingModelRegistry.usesSharedMandarinManager(MeetingModelKind.FUNASR_NANO))
     }
 
     @Test
     fun `shared mandarin model cannot be deleted from the meeting registry`() {
-        assertFalse(MeetingModelRegistry.canDeleteModel(MeetingDialect.MANDARIN))
-        assertTrue(MeetingModelRegistry.canDeleteModel(MeetingDialect.SICHUAN))
-        assertTrue(MeetingModelRegistry.canDeleteModel(MeetingDialect.CANTONESE))
-        assertTrue(MeetingModelRegistry.canDeleteModel(MeetingDialect.SENSE_VOICE))
+        assertFalse(MeetingModelRegistry.canDeleteModel(MeetingModelKind.MANDARIN))
+        assertTrue(MeetingModelRegistry.canDeleteModel(MeetingModelKind.SICHUAN))
+        assertTrue(MeetingModelRegistry.canDeleteModel(MeetingModelKind.CANTONESE))
+        assertTrue(MeetingModelRegistry.canDeleteModel(MeetingModelKind.FUNASR_NANO))
+        assertTrue(MeetingModelRegistry.canDeleteModel(MeetingModelKind.SENSE_VOICE))
+    }
+
+    @Test
+    fun `old dialect metadata infers a model kind`() {
+        assertEquals(
+            MeetingModelKind.MANDARIN,
+            MeetingModelRegistry.defaultModelKind(MeetingDialect.MANDARIN),
+        )
+        assertEquals(
+            MeetingModelKind.SICHUAN,
+            MeetingModelRegistry.defaultModelKind(MeetingDialect.SICHUAN),
+        )
+        assertEquals(
+            MeetingModelKind.CANTONESE,
+            MeetingModelRegistry.defaultModelKind(MeetingDialect.CANTONESE),
+        )
+        assertEquals(
+            MeetingModelKind.SENSE_VOICE,
+            MeetingModelRegistry.defaultModelKind(MeetingDialect.SENSE_VOICE),
+        )
+        assertEquals(
+            MeetingModelKind.FUNASR_NANO,
+            MeetingModelRegistry.defaultModelKind(MeetingDialect.HENAN),
+        )
     }
 }

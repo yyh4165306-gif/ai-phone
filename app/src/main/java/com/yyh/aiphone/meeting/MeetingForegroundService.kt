@@ -47,6 +47,7 @@ class MeetingForegroundService : Service() {
 
     private var meetingId: String? = null
     private var dialect: MeetingDialect = MeetingDialect.MANDARIN
+    private var modelKind: MeetingModelKind = MeetingModelKind.MANDARIN
     private var phase: MeetingPhase = MeetingPhase.IDLE
     private var recorder: MeetingAudioRecorder? = null
     private var timerJob: Job? = null
@@ -115,6 +116,9 @@ class MeetingForegroundService : Service() {
         dialect = runCatching {
             MeetingDialect.valueOf(intent.getStringExtra(EXTRA_DIALECT).orEmpty())
         }.getOrDefault(MeetingDialect.MANDARIN)
+        modelKind = runCatching {
+            MeetingModelKind.valueOf(intent.getStringExtra(EXTRA_MODEL_KIND).orEmpty())
+        }.getOrNull() ?: MeetingModelRegistry.defaultModelKind(dialect)
 
         val preparing = MeetingNotification.build(
             context = this,
@@ -135,7 +139,7 @@ class MeetingForegroundService : Service() {
             return
         }
 
-        validateStart()?.let { message ->
+        validateStart(modelKind)?.let { message ->
             failStart(message)
             return
         }
@@ -163,6 +167,7 @@ class MeetingForegroundService : Service() {
         }
         app.meetingRepository.saveMeta(
             meta.copy(
+                modelKind = modelKind,
                 phase = MeetingPhase.PREPARING,
                 startedAt = System.currentTimeMillis(),
                 audioFile = MeetingRepository.AUDIO_FILE,
@@ -188,10 +193,10 @@ class MeetingForegroundService : Service() {
         publishState(MeetingPhase.RECORDING, elapsedMs = 0L, error = null)
         updateNotification()
         startTimer()
-        AppLog.i(TAG, "会议开始 id=${meta.id} dialect=${dialect.name}")
+        AppLog.i(TAG, "会议开始 id=${meta.id} dialect=${dialect.name} model=${modelKind.name}")
     }
 
-    private fun validateStart(): String? {
+    private fun validateStart(kind: MeetingModelKind): String? {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) {
@@ -203,8 +208,8 @@ class MeetingForegroundService : Service() {
         ) {
             return "缺少通知权限，会议录音需要显示常驻通知"
         }
-        if (!app.meetingModelRegistry.isReady(dialect)) {
-            return "所选方言的语音模型尚未下载，请先在设置中下载模型"
+        if (!app.meetingModelRegistry.isReady(kind)) {
+            return "所选模型「${kind.shortName}」尚未下载，请先在会议助手主页下载模型"
         }
         val stats = app.meetingRepository.stats()
         if (stats.availableBytes in 0L until MIN_FREE_BYTES) {
@@ -493,12 +498,18 @@ class MeetingForegroundService : Service() {
         const val ACTION_STOP: String = "com.yyh.aiphone.meeting.action.STOP"
         const val ACTION_CANCEL: String = "com.yyh.aiphone.meeting.action.CANCEL"
         const val EXTRA_DIALECT: String = "dialect"
+        const val EXTRA_MODEL_KIND: String = "modelKind"
 
         /** Must be called from a visible Activity; Android 14+ rejects background FGS starts. */
-        fun start(context: Context, dialect: MeetingDialect) {
+        fun start(
+            context: Context,
+            dialect: MeetingDialect,
+            modelKind: MeetingModelKind = MeetingModelRegistry.defaultModelKind(dialect),
+        ) {
             val intent = Intent(context, MeetingForegroundService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_DIALECT, dialect.name)
+                putExtra(EXTRA_MODEL_KIND, modelKind.name)
             }
             ContextCompat.startForegroundService(context, intent)
         }

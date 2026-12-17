@@ -116,13 +116,13 @@ class MeetingTranscriberTest {
         val model = File(dir, "model.int8.onnx").apply { writeBytes(byteArrayOf(1)) }
         val tokens = File(dir, "tokens.txt").apply { writeText("a 1") }
 
-        val files = transcriber.resolveOfflineModelFiles(MeetingDialect.SICHUAN, dir)
+        val files = transcriber.resolveOfflineModelFiles(MeetingModelKind.SICHUAN, dir)
         assertEquals(model.absolutePath, files.model.absolutePath)
         assertEquals(tokens.absolutePath, files.tokens.absolutePath)
 
         assertThrows(IOException::class.java) {
             transcriber.resolveOfflineModelFiles(
-                MeetingDialect.CANTONESE,
+                MeetingModelKind.CANTONESE,
                 temporaryFolder.newFolder("empty-model"),
             )
         }
@@ -134,7 +134,7 @@ class MeetingTranscriberTest {
         val model = File(dir, "model.int8.onnx").apply { writeBytes(byteArrayOf(1)) }
         File(dir, "tokens.txt").writeText("a 1")
 
-        val config = transcriber.buildOfflineRecognizerConfig(MeetingDialect.SICHUAN, dir)
+        val config = transcriber.buildOfflineRecognizerConfig(MeetingModelKind.SICHUAN, dir)
 
         assertEquals(16_000, config.featConfig.sampleRate)
         assertEquals(80, config.featConfig.featureDim)
@@ -152,7 +152,7 @@ class MeetingTranscriberTest {
         val model = File(dir, "model.int8.onnx").apply { writeBytes(byteArrayOf(1)) }
         File(dir, "tokens.txt").writeText("a 1")
 
-        val config = transcriber.buildOfflineRecognizerConfig(MeetingDialect.CANTONESE, dir)
+        val config = transcriber.buildOfflineRecognizerConfig(MeetingModelKind.CANTONESE, dir)
 
         assertTrue(config.modelConfig.paraformer!!.model.isEmpty())
         assertNotNull(config.modelConfig.wenetCtc)
@@ -166,7 +166,21 @@ class MeetingTranscriberTest {
         val model = File(dir, "model.int8.onnx").apply { writeBytes(byteArrayOf(1)) }
         File(dir, "tokens.txt").writeText("a 1")
 
-        val config = transcriber.buildOfflineRecognizerConfig(MeetingDialect.SENSE_VOICE, dir)
+        val config = transcriber.buildOfflineRecognizerConfig(MeetingModelKind.SENSE_VOICE, dir)
+
+        assertEquals(model.absolutePath, config.modelConfig.senseVoice!!.model)
+        assertEquals("auto", config.modelConfig.senseVoice!!.language)
+        assertTrue(config.modelConfig.senseVoice!!.useInverseTextNormalization)
+        assertEquals(File(dir, "tokens.txt").absolutePath, config.modelConfig.tokens)
+    }
+
+    @Test
+    fun `flagship funasr nano uses sense voice graph config`() {
+        val dir = temporaryFolder.newFolder("funasr-nano-config")
+        val model = File(dir, "model.int8.onnx").apply { writeBytes(byteArrayOf(1)) }
+        File(dir, "tokens.txt").writeText("a 1")
+
+        val config = transcriber.buildOfflineRecognizerConfig(MeetingModelKind.FUNASR_NANO, dir)
 
         assertEquals(model.absolutePath, config.modelConfig.senseVoice!!.model)
         assertEquals("auto", config.modelConfig.senseVoice!!.language)
@@ -178,7 +192,7 @@ class MeetingTranscriberTest {
     fun `mandarin has no offline config`() {
         val dir = temporaryFolder.newFolder("mandarin")
         assertThrows(IllegalArgumentException::class.java) {
-            transcriber.resolveOfflineModelFiles(MeetingDialect.MANDARIN, dir)
+            transcriber.resolveOfflineModelFiles(MeetingModelKind.MANDARIN, dir)
         }
         assertTrue(dir.isDirectory)
     }

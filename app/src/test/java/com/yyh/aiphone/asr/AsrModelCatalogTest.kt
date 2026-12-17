@@ -74,10 +74,19 @@ class AsrModelCatalogTest {
         assertEquals(239_549_735L, senseVoice.sizeBytes)
         assertEquals(2, senseVoice.files.size)
 
-        assertEquals(4, AsrModelCatalog.all.size)
+        val funAsrNano = AsrModelCatalog.funAsrNano
+        assertEquals(AsrModelCatalog.FUNASR_NANO_ID, funAsrNano.id)
+        assertEquals(AsrModelFamily.OFFLINE_FUNASR_NANO, funAsrNano.family)
+        assertEquals(264_471_717L, funAsrNano.sizeBytes)
+        assertEquals(2, funAsrNano.files.size)
+        assertEquals(263_531_902L, funAsrNano.files[0].sizeBytes)
+        assertEquals(939_815L, funAsrNano.files[1].sizeBytes)
+
+        assertEquals(5, AsrModelCatalog.all.size)
         assertEquals(sichuan, AsrModelCatalog.byId(sichuan.id))
         assertEquals(cantonese, AsrModelCatalog.byId(cantonese.id))
         assertEquals(senseVoice, AsrModelCatalog.byId(senseVoice.id))
+        assertEquals(funAsrNano, AsrModelCatalog.byId(funAsrNano.id))
     }
 
     @Test
@@ -89,6 +98,7 @@ class AsrModelCatalogTest {
                 AsrModelCatalog.sichuanParaformer,
                 AsrModelCatalog.cantoneseWenetSpeechYue,
                 AsrModelCatalog.senseVoice,
+                AsrModelCatalog.funAsrNano,
             ).forEach { model ->
                 val dir = folder.newFolder(model.id)
                 write(dir, "tokens.txt")

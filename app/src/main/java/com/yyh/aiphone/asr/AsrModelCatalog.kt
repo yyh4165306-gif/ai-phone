@@ -77,6 +77,9 @@ object AsrModelCatalog {
     const val SENSE_VOICE_ID =
         "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
 
+    const val FUNASR_NANO_ID =
+        "sherpa-onnx-sense-voice-funasr-nano-int8-2025-12-17"
+
     val streamingZipformerMultiZhHans: AsrModelSpec = AsrModelSpec(
         id = STREAMING_ZIPFORMER_MULTI_ZH_ID,
         displayName = "中文流式语音识别（离线）",
@@ -161,11 +164,46 @@ object AsrModelCatalog {
         ),
     )
 
+    /**
+     * Flagship Fun-ASR-Nano model exported to sherpa-onnx's SenseVoice graph. It covers the seven
+     * major Chinese dialect families and 26 regional accents, and is tuned for far-field meeting
+     * audio, at the cost of a ~264 MB download and higher memory/CPU use than the compact models.
+     */
+    val funAsrNano: AsrModelSpec = AsrModelSpec(
+        id = FUNASR_NANO_ID,
+        displayName = "Fun-ASR-Nano 全国方言高精度（离线）",
+        url = "https://hf-mirror.com/csukuangfj/$FUNASR_NANO_ID/resolve/main/model.int8.onnx",
+        sizeBytes = 264_471_717L,
+        sha256 = "9dc6e72aa8bc6f5966cf2857a0ce3a425b1d72e91500e147d66329f407c017a1",
+        archiveName = "model.int8.onnx",
+        license = "Apache-2.0（模型由 FunAudioLLM/Fun-ASR 发布，使用前请核对上游 LICENSE）",
+        requiredFileRules = listOf(
+            RequiredFileRule("tokens.txt"),
+            RequiredFileRule("model.int8.onnx"),
+        ),
+        family = AsrModelFamily.OFFLINE_FUNASR_NANO,
+        files = listOf(
+            AsrModelFileSpec(
+                fileName = "model.int8.onnx",
+                url = "https://hf-mirror.com/csukuangfj/$FUNASR_NANO_ID/resolve/main/model.int8.onnx",
+                sizeBytes = 263_531_902L,
+                sha256 = "9dc6e72aa8bc6f5966cf2857a0ce3a425b1d72e91500e147d66329f407c017a1",
+            ),
+            AsrModelFileSpec(
+                fileName = "tokens.txt",
+                url = "https://hf-mirror.com/csukuangfj/$FUNASR_NANO_ID/resolve/main/tokens.txt",
+                sizeBytes = 939_815L,
+                sha256 = "2db4bb25d046e8849e336c9465e248e1694914d996c58c71bdeca18cfb722992",
+            ),
+        ),
+    )
+
     val all: List<AsrModelSpec> = listOf(
         streamingZipformerMultiZhHans,
         sichuanParaformer,
         cantoneseWenetSpeechYue,
         senseVoice,
+        funAsrNano,
     )
 
     /** The existing Bixby/voice-capture model; kept as the catalog default. */

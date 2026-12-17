@@ -13,22 +13,54 @@ import org.junit.Test
 class MeetingModelsTest {
 
     @Test
-    fun `dialects map to the expected model ids`() {
+    fun `dialects map to the expected models per device tier`() {
         assertEquals(
-            MeetingDialect.MANDARIN.modelId,
-            com.yyh.aiphone.asr.AsrModelCatalog.STREAMING_ZIPFORMER_MULTI_ZH_ID,
+            MeetingModelKind.MANDARIN,
+            MeetingDialect.MANDARIN.modelKindFor(MeetingDeviceTier.MIDRANGE),
         )
         assertEquals(
-            MeetingDialect.SICHUAN.modelId,
-            com.yyh.aiphone.asr.AsrModelCatalog.SICHUAN_PARAFORMER_ID,
+            MeetingModelKind.SICHUAN,
+            MeetingDialect.SICHUAN.modelKindFor(MeetingDeviceTier.MIDRANGE),
         )
         assertEquals(
-            MeetingDialect.CANTONESE.modelId,
-            com.yyh.aiphone.asr.AsrModelCatalog.CANTONESE_WENETSPEECH_YUE_ID,
+            MeetingModelKind.CANTONESE,
+            MeetingDialect.CANTONESE.modelKindFor(MeetingDeviceTier.MIDRANGE),
         )
+        assertEquals(
+            MeetingModelKind.FUNASR_NANO,
+            MeetingDialect.MANDARIN.modelKindFor(MeetingDeviceTier.FLAGSHIP),
+        )
+        assertEquals(
+            MeetingModelKind.FUNASR_NANO,
+            MeetingDialect.HENAN.modelKindFor(MeetingDeviceTier.FLAGSHIP),
+        )
+        assertEquals(null, MeetingDialect.HENAN.modelKindFor(MeetingDeviceTier.MIDRANGE))
+        assertTrue(MeetingDialect.HENAN.requiresFlagship)
         assertEquals("普通话", MeetingDialect.MANDARIN.displayName)
         assertEquals("四川话", MeetingDialect.SICHUAN.displayName)
         assertEquals("粤语", MeetingDialect.CANTONESE.displayName)
+    }
+
+    @Test
+    fun `flagship model covers seven dialect families and regional accents`() {
+        val flagship = MeetingDialect.values().filter {
+            it.selectable && it.modelKindFor(MeetingDeviceTier.FLAGSHIP) == MeetingModelKind.FUNASR_NANO
+        }
+        assertTrue(flagship.containsAll(listOf(
+            MeetingDialect.WU,
+            MeetingDialect.MIN,
+            MeetingDialect.HAKKA,
+            MeetingDialect.GAN,
+            MeetingDialect.XIANG,
+            MeetingDialect.JIN,
+            MeetingDialect.HENAN,
+            MeetingDialect.SICHUAN,
+        )))
+        val midrange = MeetingModelRegistry.supportedDialects(MeetingDeviceTier.MIDRANGE)
+        assertEquals(
+            listOf(MeetingDialect.MANDARIN, MeetingDialect.CANTONESE, MeetingDialect.SICHUAN),
+            midrange,
+        )
     }
 
     @Test

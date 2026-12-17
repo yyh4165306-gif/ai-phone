@@ -7,16 +7,128 @@ import kotlinx.serialization.json.Json
 /** Schema version written into persisted meeting metadata/transcripts. */
 const val MEETING_SCHEMA_VERSION: Int = 1
 
-/** Dialects supported by the meeting assistant. Each dialect maps to one ASR model. */
+/** Device/model tier selected on the meeting home screen. */
+@Serializable
+enum class MeetingDeviceTier(
+    val displayName: String,
+    val summary: String,
+) {
+    FLAGSHIP(
+        "旗舰",
+        "Fun-ASR-Nano：7 大方言 + 26 地区口音，约 264MB，建议 8GB+ 内存",
+    ),
+    MIDRANGE(
+        "中端",
+        "轻量模型：普通话 / 粤语 / 四川口音兼容，内存占用低",
+    ),
+}
+
+/**
+ * One downloadable ASR model owned by the meeting assistant. Several [MeetingDialect] values can
+ * share one model (the flagship model covers all supported dialect families).
+ */
+@Serializable
+enum class MeetingModelKind(
+    val displayName: String,
+    val shortName: String,
+    val modelId: String,
+) {
+    FUNASR_NANO(
+        "旗舰 · 全国方言高精度（Fun-ASR-Nano）",
+        "全国方言高精度",
+        AsrModelCatalog.FUNASR_NANO_ID,
+    ),
+    MANDARIN(
+        "中端 · 普通话轻量（Zipformer）",
+        "普通话轻量",
+        AsrModelCatalog.STREAMING_ZIPFORMER_MULTI_ZH_ID,
+    ),
+    SICHUAN(
+        "中端 · 四川口音兼容（Paraformer）",
+        "四川口音兼容",
+        AsrModelCatalog.SICHUAN_PARAFORMER_ID,
+    ),
+    CANTONESE(
+        "中端 · 粤语轻量（Wenet CTC）",
+        "粤语轻量",
+        AsrModelCatalog.CANTONESE_WENETSPEECH_YUE_ID,
+    ),
+    SENSE_VOICE(
+        "旧版 · 通用高精度（SenseVoice）",
+        "旧版高精度",
+        AsrModelCatalog.SENSE_VOICE_ID,
+    ),
+}
+
+enum class MeetingDialectGroup(val label: String) {
+    PRIMARY("常用"),
+    FAMILY("七大方言"),
+    REGION("地区口音"),
+}
+
+/**
+ * Dialects/accents offered on the meeting home screen. [midrangeModel] is null for dialects that
+ * require the flagship Fun-ASR-Nano model; the Sichuan option is explicitly a compatibility model
+ * rather than a dedicated Sichuanese acoustic model.
+ */
 @Serializable
 enum class MeetingDialect(
     val displayName: String,
-    val modelId: String,
+    val chipLabel: String = displayName,
+    val group: MeetingDialectGroup = MeetingDialectGroup.REGION,
+    val midrangeModel: MeetingModelKind? = null,
+    val flagshipModel: MeetingModelKind = MeetingModelKind.FUNASR_NANO,
+    val selectable: Boolean = true,
 ) {
-    MANDARIN("普通话", AsrModelCatalog.STREAMING_ZIPFORMER_MULTI_ZH_ID),
-    SICHUAN("四川话", AsrModelCatalog.SICHUAN_PARAFORMER_ID),
-    CANTONESE("粤语", AsrModelCatalog.CANTONESE_WENETSPEECH_YUE_ID),
-    SENSE_VOICE("高精度", AsrModelCatalog.SENSE_VOICE_ID),
+    MANDARIN("普通话", group = MeetingDialectGroup.PRIMARY, midrangeModel = MeetingModelKind.MANDARIN),
+    CANTONESE("粤语", group = MeetingDialectGroup.PRIMARY, midrangeModel = MeetingModelKind.CANTONESE),
+    SICHUAN(
+        "四川话",
+        chipLabel = "四川口音",
+        group = MeetingDialectGroup.PRIMARY,
+        midrangeModel = MeetingModelKind.SICHUAN,
+    ),
+    WU("吴语", group = MeetingDialectGroup.FAMILY),
+    MIN("闽语", group = MeetingDialectGroup.FAMILY),
+    HAKKA("客家话", group = MeetingDialectGroup.FAMILY),
+    GAN("赣语", group = MeetingDialectGroup.FAMILY),
+    XIANG("湘语", group = MeetingDialectGroup.FAMILY),
+    JIN("晋语", group = MeetingDialectGroup.FAMILY),
+    HENAN("河南口音", group = MeetingDialectGroup.REGION),
+    SHAANXI("陕西口音", group = MeetingDialectGroup.REGION),
+    HUBEI("湖北口音", group = MeetingDialectGroup.REGION),
+    CHONGQING("重庆口音", group = MeetingDialectGroup.REGION),
+    YUNNAN("云南口音", group = MeetingDialectGroup.REGION),
+    GUIZHOU("贵州口音", group = MeetingDialectGroup.REGION),
+    GUANGDONG("广东口音", group = MeetingDialectGroup.REGION),
+    GUANGXI("广西口音", group = MeetingDialectGroup.REGION),
+    HEBEI("河北口音", group = MeetingDialectGroup.REGION),
+    TIANJIN("天津口音", group = MeetingDialectGroup.REGION),
+    SHANDONG("山东口音", group = MeetingDialectGroup.REGION),
+    ANHUI("安徽口音", group = MeetingDialectGroup.REGION),
+    NANJING("南京口音", group = MeetingDialectGroup.REGION),
+    JIANGSU("江苏口音", group = MeetingDialectGroup.REGION),
+    HANGZHOU("杭州口音", group = MeetingDialectGroup.REGION),
+    GANSU("甘肃口音", group = MeetingDialectGroup.REGION),
+    NINGXIA("宁夏口音", group = MeetingDialectGroup.REGION),
+    /** Old recordings saved before tiers existed; kept readable and reprocessable. */
+    SENSE_VOICE(
+        "旧版高精度",
+        group = MeetingDialectGroup.PRIMARY,
+        midrangeModel = MeetingModelKind.SENSE_VOICE,
+        flagshipModel = MeetingModelKind.SENSE_VOICE,
+        selectable = false,
+    ),
+    ;
+
+    fun modelKindFor(tier: MeetingDeviceTier): MeetingModelKind? = when {
+        this == SENSE_VOICE -> MeetingModelKind.SENSE_VOICE
+        tier == MeetingDeviceTier.FLAGSHIP -> flagshipModel
+        else -> midrangeModel
+    }
+
+    val requiresFlagship: Boolean
+        get() = selectable && midrangeModel == null
 }
 
 /** High-level lifecycle of a meeting session. */
@@ -99,6 +211,8 @@ data class MeetingMeta(
     val endedAt: Long? = null,
     val durationMs: Long = 0L,
     val dialect: MeetingDialect = MeetingDialect.MANDARIN,
+    /** Explicit model used for the recording; null on old data means infer from [dialect]. */
+    val modelKind: MeetingModelKind? = null,
     val phase: MeetingPhase = MeetingPhase.IDLE,
     val audioFile: String? = null,
     val audioBytes: Long = 0L,

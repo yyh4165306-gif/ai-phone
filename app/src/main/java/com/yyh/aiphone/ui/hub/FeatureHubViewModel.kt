@@ -4,7 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.yyh.aiphone.AiPhoneApp
-import com.yyh.aiphone.meeting.MeetingDialect
+import com.yyh.aiphone.meeting.MeetingModelRegistry
 import com.yyh.aiphone.meeting.MeetingSessionBus
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -29,15 +29,17 @@ class FeatureHubViewModel(application: Application) : AndroidViewModel(applicati
             initialValue = emptyList(),
         )
 
-    /** Number of dialect models currently installed. */
+    /** Number of primary meeting models currently installed. */
     val readyModelCount: StateFlow<Int> = combine(
-        MeetingDialect.values().map { app.meetingModelRegistry.status(it) },
+        MeetingModelRegistry.primaryModelKinds.map { app.meetingModelRegistry.status(it) },
     ) { statuses ->
         statuses.count { it.isReady }
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = MeetingDialect.values().count { app.meetingModelRegistry.isReady(it) },
+        initialValue = MeetingModelRegistry.primaryModelKinds.count {
+            app.meetingModelRegistry.isReady(it)
+        },
     )
 
     val diarizationReady: StateFlow<Boolean> = app.diarizationModelManager.status

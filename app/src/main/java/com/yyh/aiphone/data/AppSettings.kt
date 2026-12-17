@@ -15,6 +15,8 @@ data class AppSettings(
     val overlayEnabled: Boolean = true,
     /** Speak step narration with the on-device neural TTS when its model is ready. */
     val voiceNarrationEnabled: Boolean = true,
+    /** "" = auto-detect; otherwise MeetingDeviceTier name (FLAGSHIP/MIDRANGE). */
+    val meetingDeviceTier: String = "",
     val lastManualPrompt: String = "",
     /** Random secret required by the `RUN_GOAL` broadcast. Generated on first run. */
     val triggerToken: String = "",

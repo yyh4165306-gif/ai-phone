@@ -76,6 +76,17 @@ class SettingsRepository(context: Context) {
         dataStore.edit { it[Keys.VOICE_NARRATION_ENABLED] = enabled }
     }
 
+    /** Empty string restores automatic flagship/mid-range detection. */
+    suspend fun setMeetingDeviceTier(tier: String) {
+        dataStore.edit { preferences ->
+            if (tier.isBlank()) {
+                preferences.remove(Keys.MEETING_DEVICE_TIER)
+            } else {
+                preferences[Keys.MEETING_DEVICE_TIER] = tier
+            }
+        }
+    }
+
     suspend fun setLastManualPrompt(prompt: String) {
         dataStore.edit { it[Keys.LAST_MANUAL_PROMPT] = prompt }
     }
@@ -111,6 +122,7 @@ class SettingsRepository(context: Context) {
         shizukuEnhanced = this[Keys.SHIZUKU_ENHANCED] ?: false,
         overlayEnabled = this[Keys.OVERLAY_ENABLED] ?: true,
         voiceNarrationEnabled = this[Keys.VOICE_NARRATION_ENABLED] ?: true,
+        meetingDeviceTier = this[Keys.MEETING_DEVICE_TIER] ?: "",
         lastManualPrompt = this[Keys.LAST_MANUAL_PROMPT] ?: "",
         triggerToken = this[Keys.TRIGGER_TOKEN] ?: "",
     )
@@ -126,6 +138,7 @@ class SettingsRepository(context: Context) {
         val SHIZUKU_ENHANCED = booleanPreferencesKey("shizuku_enhanced")
         val OVERLAY_ENABLED = booleanPreferencesKey("overlay_enabled")
         val VOICE_NARRATION_ENABLED = booleanPreferencesKey("voice_narration_enabled")
+        val MEETING_DEVICE_TIER = stringPreferencesKey("meeting_device_tier")
         val LAST_MANUAL_PROMPT = stringPreferencesKey("last_manual_prompt")
         val TRIGGER_TOKEN = stringPreferencesKey("trigger_token")
     }

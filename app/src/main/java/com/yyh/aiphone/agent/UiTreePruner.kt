@@ -336,9 +336,7 @@ object UiTreePruner {
     }
 
     /** Maps a screen coordinate to 0..999, inclusive. Values outside the screen are clamped. */
-    fun normalize(value: Int, size: Int): Int {        if (size <= 1) return 0
-        return ((value.toLong() * 999L) / (size - 1).toLong()).toInt().coerceIn(0, 999)
-    }
+    fun normalize(value: Int, size: Int): Int = ScreenCoordinates.pixelToNorm(value, size)
 
     /**
      * Compact one-line node format used in prompts:

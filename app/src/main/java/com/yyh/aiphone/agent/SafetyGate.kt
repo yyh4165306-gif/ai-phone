@@ -150,8 +150,8 @@ object SafetyGate {
         xNorm: Int,
         yNorm: Int,
     ): UiNode? {
-        val x = normToPixel(xNorm, snapshot.width)
-        val y = normToPixel(yNorm, snapshot.height)
+        val x = ScreenCoordinates.normToPixel(xNorm, snapshot.width)
+        val y = ScreenCoordinates.normToPixel(yNorm, snapshot.height)
         val maxDistanceSq = VISION_ASSOCIATION_RADIUS_PX.toLong() *
             VISION_ASSOCIATION_RADIUS_PX
         return snapshot.nodes
@@ -168,18 +168,13 @@ object SafetyGate {
 
     /** Returns the smallest visible node containing the normalized point, if any. */
     private fun nodeAt(snapshot: ScreenSnapshot, xNorm: Int, yNorm: Int): UiNode? {
-        val x = normToPixel(xNorm, snapshot.width)
-        val y = normToPixel(yNorm, snapshot.height)
+        val x = ScreenCoordinates.normToPixel(xNorm, snapshot.width)
+        val y = ScreenCoordinates.normToPixel(yNorm, snapshot.height)
         return snapshot.nodes
             .filter { node ->
                 x >= node.left && x <= node.right && y >= node.top && y <= node.bottom
             }
             .minByOrNull { (it.right - it.left).toLong() * (it.bottom - it.top) }
-    }
-
-    private fun normToPixel(value: Int, size: Int): Int {
-        if (size <= 1) return 0
-        return ((value.coerceIn(0, 999).toLong() * (size - 1)) / 999L).toInt()
     }
 
     /** Two nodes are considered adjacent when their screen rectangles are within 8 px. */

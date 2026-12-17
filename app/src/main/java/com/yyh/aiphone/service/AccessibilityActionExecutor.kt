@@ -14,6 +14,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.yyh.aiphone.agent.AgentAction
 import com.yyh.aiphone.agent.InputEvidence
 import com.yyh.aiphone.agent.PinyinSearch
+import com.yyh.aiphone.agent.ScreenCoordinates
 import com.yyh.aiphone.agent.ScreenSnapshot
 import com.yyh.aiphone.agent.UiNode
 import com.yyh.aiphone.agent.VisionGuard
@@ -118,8 +119,8 @@ class AccessibilityActionExecutor(private val service: TriggerAccessibilityServi
     }
 
     private suspend fun tapNormalized(x: Int, y: Int, snapshot: ScreenSnapshot): Boolean {
-        val px = normToPixel(x, snapshot.width)
-        val py = normToPixel(y, snapshot.height)
+        val px = ScreenCoordinates.normToPixel(x, snapshot.width)
+        val py = ScreenCoordinates.normToPixel(y, snapshot.height)
         AppLog.i(
             TAG,
             "tap_xy norm=($x,$y) -> px=($px,$py) snapshot=" +
@@ -145,10 +146,10 @@ class AccessibilityActionExecutor(private val service: TriggerAccessibilityServi
     }
 
     private suspend fun swipe(action: AgentAction.Swipe, snapshot: ScreenSnapshot): Boolean {
-        val fromX = normToPixel(action.fromX, snapshot.width).toFloat()
-        val fromY = normToPixel(action.fromY, snapshot.height).toFloat()
-        val toX = normToPixel(action.toX, snapshot.width).toFloat()
-        val toY = normToPixel(action.toY, snapshot.height).toFloat()
+        val fromX = ScreenCoordinates.normToPixel(action.fromX, snapshot.width).toFloat()
+        val fromY = ScreenCoordinates.normToPixel(action.fromY, snapshot.height).toFloat()
+        val toX = ScreenCoordinates.normToPixel(action.toX, snapshot.width).toFloat()
+        val toY = ScreenCoordinates.normToPixel(action.toY, snapshot.height).toFloat()
         val path = Path().apply {
             moveTo(fromX, fromY)
             lineTo(toX, toY)
@@ -647,11 +648,6 @@ class AccessibilityActionExecutor(private val service: TriggerAccessibilityServi
 
     // ---------------------------------------------------------------------------------------------
     // Helpers
-
-    private fun normToPixel(value: Int, size: Int): Int {
-        if (size <= 1) return 0
-        return ((value.coerceIn(0, 999).toLong() * (size - 1)) / 999L).toInt()
-    }
 
     private fun screenWidth(): Int = service.resources.displayMetrics.widthPixels
 

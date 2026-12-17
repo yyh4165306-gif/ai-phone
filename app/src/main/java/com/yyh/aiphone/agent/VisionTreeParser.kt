@@ -55,8 +55,8 @@ object VisionTreeParser {
             val editable = type == "edit" || type == "input"
             val xNorm = match.groupValues[3].toIntOrNull()?.coerceIn(0, 999) ?: return@forEach
             val yNorm = match.groupValues[4].toIntOrNull()?.coerceIn(0, 999) ?: return@forEach
-            val centerX = normalizedToPixel(xNorm, screenWidth)
-            val centerY = normalizedToPixel(yNorm, screenHeight)
+            val centerX = ScreenCoordinates.normToPixel(xNorm, screenWidth)
+            val centerY = ScreenCoordinates.normToPixel(yNorm, screenHeight)
             val halfSize = when {
                 editable -> EDIT_HALF_SIZE_PX
                 clickable -> CLICK_HALF_SIZE_PX
@@ -88,8 +88,8 @@ object VisionTreeParser {
                     bottom = bottom,
                     centerX = clampedCenterX,
                     centerY = clampedCenterY,
-                    normX = UiTreePruner.normalize(clampedCenterX, screenWidth),
-                    normY = UiTreePruner.normalize(clampedCenterY, screenHeight),
+                    normX = ScreenCoordinates.pixelToNorm(clampedCenterX, screenWidth),
+                    normY = ScreenCoordinates.pixelToNorm(clampedCenterY, screenHeight),
                 ),
             )
         }
@@ -123,9 +123,4 @@ object VisionTreeParser {
         .replace('　', ' ')
         .trim()
         .trim('*', '`', ' ')
-
-    private fun normalizedToPixel(norm: Int, size: Int): Int {
-        if (size <= 1) return 0
-        return ((norm.toLong() * (size - 1)) / 999L).toInt()
-    }
 }

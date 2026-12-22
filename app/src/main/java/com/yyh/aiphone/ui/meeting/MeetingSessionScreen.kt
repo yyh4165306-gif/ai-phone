@@ -47,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.yyh.aiphone.meeting.LiveTranscriptState
 import com.yyh.aiphone.meeting.MeetingForegroundService
 import com.yyh.aiphone.meeting.MeetingPhase
 import com.yyh.aiphone.meeting.MeetingSessionBus
@@ -67,6 +68,7 @@ fun MeetingSessionScreen(
 ) {
     val context = LocalContext.current
     val session by MeetingSessionBus.state.collectAsStateWithLifecycle()
+    val liveTranscript by MeetingSessionBus.liveTranscript.collectAsStateWithLifecycle()
 
     val current = remember(session, meetingId) {
         session?.takeIf { state ->
@@ -201,6 +203,10 @@ fun MeetingSessionScreen(
                             cancelRequested = cancelRequested,
                             onClick = { showCancelDialog = true },
                         )
+                        LiveTranscriptCard(
+                            state = liveTranscript,
+                            paused = current.phase == MeetingPhase.PAUSED,
+                        )
                     }
 
                     MeetingPhase.FINALIZING -> {
@@ -221,11 +227,18 @@ fun MeetingSessionScreen(
                                 )
                                 Text(
                                     text = "录音已保存，麦克风与通知已释放。" +
+                                        "实时转写结果会直接用于说话人分离和纪要生成；" +
                                         "完成后会自动打开会议详情。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                        }
+                        if (liveTranscript.segments.isNotEmpty()) {
+                            LiveTranscriptCard(
+                                state = liveTranscript,
+                                paused = false,
+                            )
                         }
                     }
 
@@ -306,8 +319,8 @@ fun MeetingSessionScreen(
                     current.phase == MeetingPhase.PREPARING
                 ) {
                     Text(
-                        text = "录音结束后会自动区分说话人并生成会议纪要。" +
-                            "录音过程中不显示实时转写，这是当前设计。",
+                        text = "录音过程中会实时转写，段落会显示在上方；" +
+                            "结束后只需说话人分离和生成会议纪要，转写已提前完成。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -342,6 +355,86 @@ fun MeetingSessionScreen(
         )
     }
 }
+
+@Composable
+private fun LiveTranscriptCard(
+    state: LiveTranscriptState,
+    paused: Boolean,
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "实时转写",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = if (paused && state.error == null) "已暂停" else state.status,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            state.error?.let { error ->
+                Text(
+                    text = "实时转写不可用：$error（停止后会自动完整转写）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            val visibleSegments = state.segments.takeLast(MAX_LIVE_SEGMENTS)
+            if (visibleSegments.isEmpty() && state.partialText.isBlank()) {
+                Text(
+                    text = if (paused) "已暂停，继续后恢复实时转写" else "正在等待语音…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                visibleSegments.forEach { segment ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "[${formatMeetingDuration(segment.startMs)}]",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = segment.text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                if (state.partialText.isNotBlank()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "[…]",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = state.partialText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+            if (state.segments.isNotEmpty()) {
+                Text(
+                    text = "已转写 ${state.segments.size} 段",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+private const val MAX_LIVE_SEGMENTS = 8
 
 @Composable
 private fun SessionHeaderCard(session: MeetingSessionState) {

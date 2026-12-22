@@ -523,8 +523,8 @@ fun MeetingHomeScreen(
                         )
                     }
                     Text(
-                        text = "开始时会请求录音与通知权限。录音结束后自动区分说话人并生成纪要，" +
-                            "录音过程中不显示实时转写。",
+                        text = "开始时会请求录音与通知权限。录音过程中实时转写并显示段落；" +
+                            "结束后只需分离说话人并生成纪要，完成后自动打开详情。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

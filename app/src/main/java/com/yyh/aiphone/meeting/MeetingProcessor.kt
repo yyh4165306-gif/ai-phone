@@ -30,14 +30,17 @@ class MeetingProcessor(
     /** Guards explicit summary regeneration; it never re-runs audio transcription. */
     private val regenerating = ConcurrentHashMap.newKeySet<String>()
 
-    suspend fun process(meetingId: String) {
+    suspend fun process(
+        meetingId: String,
+        liveTranscript: List<TranscriptSegment>? = null,
+    ) {
         if (!MeetingRepository.isValidMeetingId(meetingId)) return
         if (!processing.add(meetingId)) {
             AppLog.w(TAG, "会议处理已在进行，忽略重复请求 id=$meetingId")
             return
         }
         try {
-            processInternal(meetingId)
+            processInternal(meetingId, liveTranscript)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
@@ -158,7 +161,10 @@ class MeetingProcessor(
         }
     }
 
-    private suspend fun processInternal(meetingId: String) {
+    private suspend fun processInternal(
+        meetingId: String,
+        liveTranscript: List<TranscriptSegment>?,
+    ) {
         val meta = repository.loadMeta(meetingId)
             ?: throw IOException("会议不存在：$meetingId")
         val audioFile = repository.audioFile(meetingId)
@@ -208,12 +214,21 @@ class MeetingProcessor(
         )
 
         val modelKind = meta.modelKind ?: MeetingModelRegistry.defaultModelKind(meta.dialect)
-        val transcription = transcriber.transcribe(
-            samples = samples,
-            modelKind = modelKind,
-            modelDir = modelRegistry.modelDir(modelKind),
-            turns = diarization.turns,
-        )
+        val transcription = if (!liveTranscript.isNullOrEmpty()) {
+            AppLog.i(
+                TAG,
+                "使用实时转写结果 id=$meetingId segments=${liveTranscript.size}，跳过重复 ASR",
+            )
+            LiveTranscriptAligner.align(liveTranscript, diarization.turns)
+        } else {
+            AppLog.i(TAG, "实时转写结果为空，执行完整会后转写 id=$meetingId")
+            transcriber.transcribe(
+                samples = samples,
+                modelKind = modelKind,
+                modelDir = modelRegistry.modelDir(modelKind),
+                turns = diarization.turns,
+            )
+        }
         val transcript = MeetingTranscript(
             meetingId = meetingId,
             segments = transcription.segments,
@@ -323,6 +338,7 @@ class MeetingProcessor(
             FinalizeStage.COMPLETED,
             summaryStatus,
         )
+        MeetingSessionBus.clearLiveTranscript()
         AppLog.i(TAG, "会议处理完成 id=$meetingId summary=${summaryStatus.name}")
     }
 

@@ -27,6 +27,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Foreground service that owns the meeting microphone and recording timer.
@@ -50,6 +51,7 @@ class MeetingForegroundService : Service() {
     private var modelKind: MeetingModelKind = MeetingModelKind.MANDARIN
     private var phase: MeetingPhase = MeetingPhase.IDLE
     private var recorder: MeetingAudioRecorder? = null
+    private var liveTranscriber: MeetingLiveTranscriber? = null
     private var timerJob: Job? = null
 
     private var startedAtElapsed: Long = 0L
@@ -175,10 +177,18 @@ class MeetingForegroundService : Service() {
             ),
         )
         publishState(MeetingPhase.PREPARING, elapsedMs = 0L, error = null)
+        MeetingSessionBus.clearLiveTranscript()
+        val live = MeetingLiveTranscriber(
+            modelKind = modelKind,
+            modelDir = app.meetingModelRegistry.modelDir(modelKind),
+            onState = { state -> MeetingSessionBus.updateLiveTranscript(state) },
+        )
+        liveTranscriber = live
 
         val newRecorder = MeetingAudioRecorder(
             outputFile = audioFile,
             onError = { error -> onRecorderError(error) },
+            onAudioChunk = { samples, startMs -> live.offer(samples, startMs) },
         )
         recorder = newRecorder
         try {
@@ -221,6 +231,7 @@ class MeetingForegroundService : Service() {
     private fun pauseRecording() {
         if (phase != MeetingPhase.RECORDING) return
         recorder?.pause()
+        liveTranscriber?.pause()
         pausedAtElapsed = SystemClock.elapsedRealtime()
         phase = MeetingPhase.PAUSED
         val elapsed = currentElapsedMs()
@@ -248,6 +259,7 @@ class MeetingForegroundService : Service() {
             stopAndProcess()
             return
         }
+        liveTranscriber?.resume()
         phase = MeetingPhase.RECORDING
         val elapsed = currentElapsedMs()
         meetingId?.let { app.meetingRepository.updatePhase(it, MeetingPhase.RECORDING) }
@@ -297,9 +309,7 @@ class MeetingForegroundService : Service() {
 
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
-        app.appScope.launch {
-            app.meetingProcessor.process(id)
-        }
+        processWithLive(id)
     }
 
     private fun cancelMeeting() {
@@ -307,6 +317,8 @@ class MeetingForegroundService : Service() {
         finishing = true
         timerJob?.cancel()
         timerJob = null
+        liveTranscriber?.release()
+        liveTranscriber = null
         runCatching { recorder?.stop() }
         recorder?.release()
         recorder = null
@@ -352,8 +364,29 @@ class MeetingForegroundService : Service() {
         phase = MeetingPhase.FINALIZING
         publishState(MeetingPhase.FINALIZING, durationMs, error = null, stage = FinalizeStage.STOPPED)
         AppLog.w(TAG, "会议被意外中止，保存部分录音 id=$id duration=${durationMs}ms")
+        processWithLive(id)
+    }
+
+    /**
+     * Drains the live transcriber (if any) off the main thread and hands the result to the
+     * app-scoped processor. An empty result makes the processor fall back to full ASR.
+     */
+    private fun processWithLive(id: String) {
+        val live = liveTranscriber
+        liveTranscriber = null
         app.appScope.launch {
-            app.meetingProcessor.process(id)
+            val segments = if (live != null) {
+                withContext(Dispatchers.Default) {
+                    try {
+                        live.finish()
+                    } finally {
+                        live.release()
+                    }
+                }
+            } else {
+                emptyList()
+            }
+            app.meetingProcessor.process(id, segments.takeIf { it.isNotEmpty() })
         }
     }
 
@@ -453,6 +486,8 @@ class MeetingForegroundService : Service() {
         finishing = true
         timerJob?.cancel()
         timerJob = null
+        liveTranscriber?.release()
+        liveTranscriber = null
         runCatching { recorder?.release() }
         recorder = null
         val id = meetingId

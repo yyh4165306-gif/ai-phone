@@ -26,6 +26,8 @@ import kotlin.math.sqrt
 class MeetingAudioRecorder(
     private val outputFile: File,
     private val onError: (Throwable) -> Unit = {},
+    /** Receives a copy of each ~100 ms PCM16 chunk with its timeline start (includes pauses). */
+    private val onAudioChunk: ((ShortArray, Long) -> Unit)? = null,
 ) {
 
     data class Stats(
@@ -44,6 +46,9 @@ class MeetingAudioRecorder(
     private var audioRecord: AudioRecord? = null
     private var state = State.IDLE
     private var lastStats = Stats(durationMs = 0L, bytes = 0L)
+    /** Total captured samples across pause/resume, used for live transcript timestamps. */
+    @Volatile
+    private var capturedSamples: Long = 0L
 
     @Volatile
     private var capturing = false
@@ -63,6 +68,7 @@ class MeetingAudioRecorder(
     fun start() {
         synchronized(lock) {
             check(state == State.IDLE) { "recorder already started" }
+            capturedSamples = 0L
             val newWriter = WavFileWriter(outputFile)
             writer = newWriter
             try {
@@ -218,7 +224,15 @@ class MeetingAudioRecorder(
             while (capturing) {
                 val read = record.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING)
                 if (read > 0) {
+                    val chunkStartMs = capturedSamples * 1000L / SAMPLE_RATE
+                    capturedSamples += read
                     activeWriter.writeShorts(buffer, 0, read)
+                    onAudioChunk?.let { callback ->
+                        runCatching { callback(buffer.copyOf(read), chunkStartMs) }
+                            .onFailure { error ->
+                                AppLog.w(TAG, "实时转写音频回调失败: ${error.message}")
+                            }
+                    }
                     for (index in 0 until read) {
                         val sample = buffer[index] / 32768f
                         levelSumSquares += sample * sample

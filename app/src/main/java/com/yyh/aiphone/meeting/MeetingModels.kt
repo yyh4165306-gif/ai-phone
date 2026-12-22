@@ -268,6 +268,14 @@ data class MeetingSessionState(
     val summaryStatus: SummaryStatus = SummaryStatus.NOT_STARTED,
 )
 
+/** In-memory live transcript shown while recording; speakers are assigned after diarization. */
+data class LiveTranscriptState(
+    val segments: List<TranscriptSegment> = emptyList(),
+    val partialText: String = "",
+    val status: String = "准备中",
+    val error: String? = null,
+)
+
 /** Shared JSON configuration for persisted meeting files. */
 object MeetingJson {
     val instance: Json = Json {

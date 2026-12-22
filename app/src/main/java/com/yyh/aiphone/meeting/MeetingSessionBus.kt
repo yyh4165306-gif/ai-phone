@@ -8,15 +8,20 @@ import kotlinx.coroutines.flow.update
 /**
  * Process-wide live meeting state.
  *
- * The foreground service writes phase/elapsed information here and the (future) meeting UI reads
- * it. A null state means no meeting has run in this process. The bus intentionally holds no
- * transcript/audio data, only the lightweight [MeetingSessionState] summary.
+ * The foreground service writes phase/elapsed information here and the meeting UI reads it. A
+ * null [state] means no meeting has run in this process. [liveTranscript] is a separate lightweight
+ * flow for the in-progress transcript shown while recording, so per-segment updates do not copy
+ * the session timer state.
  */
 object MeetingSessionBus {
 
     private val _state = MutableStateFlow<MeetingSessionState?>(null)
 
     val state: StateFlow<MeetingSessionState?> = _state.asStateFlow()
+
+    private val _liveTranscript = MutableStateFlow(LiveTranscriptState())
+
+    val liveTranscript: StateFlow<LiveTranscriptState> = _liveTranscript.asStateFlow()
 
     /** True while a meeting is preparing, recording, paused or being finalized. */
     val isActive: Boolean
@@ -35,8 +40,17 @@ object MeetingSessionBus {
         _state.update(transform)
     }
 
+    fun updateLiveTranscript(state: LiveTranscriptState) {
+        _liveTranscript.value = state
+    }
+
+    fun clearLiveTranscript() {
+        _liveTranscript.value = LiveTranscriptState()
+    }
+
     fun clear() {
         _state.value = null
+        clearLiveTranscript()
     }
 
     fun isActivePhase(phase: MeetingPhase?): Boolean = when (phase) {

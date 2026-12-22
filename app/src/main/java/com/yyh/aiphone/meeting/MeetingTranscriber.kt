@@ -147,20 +147,21 @@ class MeetingTranscriber {
     internal fun buildOfflineRecognizerConfig(
         modelKind: MeetingModelKind,
         modelDir: File,
+        numThreads: Int = NUM_THREADS,
     ): OfflineRecognizerConfig {
         val files = resolveOfflineModelFiles(modelKind, modelDir)
         val modelConfig = when (modelKind) {
             MeetingModelKind.SICHUAN -> OfflineModelConfig(
                 paraformer = OfflineParaformerModelConfig(model = files.model.absolutePath),
                 tokens = files.tokens.absolutePath,
-                numThreads = NUM_THREADS,
+                numThreads = numThreads,
                 provider = "cpu",
             )
 
             MeetingModelKind.CANTONESE -> OfflineModelConfig(
                 wenetCtc = OfflineWenetCtcModelConfig(model = files.model.absolutePath),
                 tokens = files.tokens.absolutePath,
-                numThreads = NUM_THREADS,
+                numThreads = numThreads,
                 provider = "cpu",
             )
 
@@ -173,7 +174,7 @@ class MeetingTranscriber {
                     useInverseTextNormalization = true,
                 ),
                 tokens = files.tokens.absolutePath,
-                numThreads = NUM_THREADS,
+                numThreads = numThreads,
                 provider = "cpu",
             )
 

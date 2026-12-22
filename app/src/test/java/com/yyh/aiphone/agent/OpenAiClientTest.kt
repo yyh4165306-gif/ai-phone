@@ -66,6 +66,50 @@ class OpenAiClientTest {
     }
 
     @Test
+    fun `normalizes models endpoint and lists sorted model ids`() = runBlocking {
+        assertEquals(
+            "http://192.168.1.23:3425/v1/models",
+            OpenAiClient.normalizeModelsEndpoint("http://192.168.1.23:3425/v1"),
+        )
+        assertEquals(
+            "http://192.168.1.23:3425/v1/models",
+            OpenAiClient.normalizeModelsEndpoint("http://192.168.1.23:3425/v1/"),
+        )
+        assertEquals(
+            "http://192.168.1.23:3425/v1/models",
+            OpenAiClient.normalizeModelsEndpoint(
+                "http://192.168.1.23:3425/v1/chat/completions",
+            ),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody(
+                    """{"object":"list","data":[{"id":"z-model"},{"id":"auto/deepseek-v4.1-flash"},""" +
+                        """{"id":"a-model"},{"id":"auto/deepseek-v4.1-flash"}]}""",
+                ),
+        )
+        val result = client.listModels(config(baseUrl = server.url("/v1").toString()))
+        assertEquals(
+            listOf("a-model", "auto/deepseek-v4.1-flash", "z-model"),
+            result.getOrThrow(),
+        )
+        val recorded = server.takeRequest()
+        assertEquals("/v1/models", recorded.path)
+        assertEquals("GET", recorded.method)
+        assertEquals("Bearer $fakeKey", recorded.getHeader("Authorization"))
+    }
+
+    @Test
+    fun `list models reports http errors without leaking secrets`() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(401).setBody("bad $fakeKey"))
+        val result = client.listModels(config(baseUrl = server.url("/v1").toString()))
+        assertTrue(result.isFailure)
+        assertFalse(result.exceptionOrNull()!!.message.orEmpty().contains(fakeKey))
+    }
+
+    @Test
     fun `uses chat completions path when base url ends with v1`() = runBlocking {
         server.enqueue(okResponse())
         val result = client.testConnection(config(baseUrl = server.url("/v1").toString()))

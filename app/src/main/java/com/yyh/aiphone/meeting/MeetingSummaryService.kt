@@ -38,13 +38,16 @@ class MeetingSummaryService(
         if (segments.none { it.text.isNotBlank() }) return SummaryResult.EmptyTranscript
 
         val settings = settingsRepository.settings.first()
-        if (settings.baseUrl.isBlank() || settings.apiKey.isBlank() || settings.model.isBlank()) {
+        if (settings.meetingAiBaseUrl.isBlank() ||
+            settings.meetingAiApiKey.isBlank() ||
+            settings.meetingAiModel.isBlank()
+        ) {
             return SummaryResult.NotConfigured
         }
         val config = ApiConfig(
-            baseUrl = settings.baseUrl,
-            apiKey = settings.apiKey,
-            model = settings.model,
+            baseUrl = settings.meetingAiBaseUrl,
+            apiKey = settings.meetingAiApiKey,
+            model = settings.meetingAiModel,
         )
 
         val messages = listOf(

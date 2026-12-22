@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -24,12 +25,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -49,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -93,6 +98,22 @@ fun MeetingHomeScreen(
     val diarization by viewModel.diarizationStatus.collectAsStateWithLifecycle()
     val storageStats by viewModel.storageStats.collectAsStateWithLifecycle()
     val agentState by settingsViewModel.agentState.collectAsStateWithLifecycle()
+    val aiConfig by viewModel.aiConfig.collectAsStateWithLifecycle()
+    val availableModels by viewModel.availableModels.collectAsStateWithLifecycle()
+    val aiBusy by viewModel.aiBusy.collectAsStateWithLifecycle()
+    val aiMessage by viewModel.aiMessage.collectAsStateWithLifecycle()
+
+    var aiBaseUrl by rememberSaveable { mutableStateOf("") }
+    var aiApiKey by rememberSaveable { mutableStateOf("") }
+    var aiModel by rememberSaveable { mutableStateOf("") }
+    var aiFieldsEdited by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(aiConfig) {
+        if (!aiFieldsEdited) {
+            aiBaseUrl = aiConfig.baseUrl
+            aiApiKey = aiConfig.apiKey
+            aiModel = aiConfig.model
+        }
+    }
 
     val deviceTier by viewModel.deviceTier.collectAsStateWithLifecycle()
     var dialectName by rememberSaveable { mutableStateOf(MeetingDialect.MANDARIN.name) }
@@ -340,6 +361,117 @@ fun MeetingHomeScreen(
                 onVerify = viewModel::verifyDiarization,
                 onDelete = viewModel::deleteDiarization,
             )
+
+            MeetingSectionCard(title = "会议分析 AI（OpenAI 兼容）") {
+                var modelMenuExpanded by remember { mutableStateOf(false) }
+                Text(
+                    text = "用于录音结束后的会议纪要分析。默认连接局域网 Magpie：" +
+                        "http://192.168.1.23:3425/v1，默认 DeepSeek 模型，可自行修改或从模型列表选择。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = aiBaseUrl,
+                    onValueChange = {
+                        aiBaseUrl = it
+                        aiFieldsEdited = true
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Base URL") },
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = aiApiKey,
+                    onValueChange = {
+                        aiApiKey = it
+                        aiFieldsEdited = true
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("API Key") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                )
+                OutlinedTextField(
+                    value = aiModel,
+                    onValueChange = {
+                        aiModel = it
+                        aiFieldsEdited = true
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("模型（例如 auto/deepseek-v4.1-flash）") },
+                    singleLine = true,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.loadMeetingModels(aiBaseUrl, aiApiKey, aiModel)
+                        },
+                        modifier = Modifier.weight(1f),
+                        enabled = !aiBusy,
+                    ) {
+                        Text(if (aiBusy) "请求中…" else "加载模型列表")
+                    }
+                    Button(
+                        onClick = {
+                            viewModel.testMeetingAi(aiBaseUrl, aiApiKey, aiModel)
+                        },
+                        modifier = Modifier.weight(1f),
+                        enabled = !aiBusy,
+                    ) {
+                        Text("测试连接")
+                    }
+                }
+                if (availableModels.isNotEmpty()) {
+                    Box {
+                        OutlinedButton(
+                            onClick = { modelMenuExpanded = true },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("选择模型（${availableModels.size} 个）")
+                        }
+                        DropdownMenu(
+                            expanded = modelMenuExpanded,
+                            onDismissRequest = { modelMenuExpanded = false },
+                        ) {
+                            availableModels.forEach { modelName ->
+                                DropdownMenuItem(
+                                    text = { Text(modelName) },
+                                    onClick = {
+                                        aiModel = modelName
+                                        aiFieldsEdited = true
+                                        modelMenuExpanded = false
+                                        viewModel.saveMeetingAiConfig(aiBaseUrl, aiApiKey, modelName)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        viewModel.saveMeetingAiConfig(aiBaseUrl, aiApiKey, aiModel)
+                        aiFieldsEdited = false
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !aiBusy,
+                ) {
+                    Text("保存 AI 配置")
+                }
+                aiMessage?.let { message ->
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (message.startsWith("连接失败") || message.startsWith("加载模型列表失败")) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+            }
 
             MeetingSectionCard(title = "开始记录") {
                 if (activeSession != null) {

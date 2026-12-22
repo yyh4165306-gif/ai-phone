@@ -75,6 +75,45 @@ class OpenAiClient(
         )
     }
 
+    /**
+     * Lists model ids from an OpenAI-compatible `/models` endpoint. Used by the meeting assistant
+     * model picker (the LAN Magpie gateway exposes its available DeepSeek/other routes there).
+     */
+    suspend fun listModels(config: ApiConfig): Result<List<String>> = withContext(Dispatchers.IO) {
+        validate(config)?.let { return@withContext Result.failure(OpenAiException(it)) }
+        val endpoint = normalizeModelsEndpoint(config.baseUrl)
+        val request = Request.Builder()
+            .url(endpoint)
+            .header("Authorization", "Bearer ${config.apiKey}")
+            .get()
+            .build()
+        try {
+            httpClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(
+                        OpenAiException(buildHttpError(response.code, body, config.apiKey)),
+                    )
+                }
+                val root = runCatching { json.parseToJsonElement(body) }.getOrNull() as? JsonObject
+                    ?: return@withContext Result.failure(OpenAiException("模型列表响应格式无效"))
+                val data = root["data"] as? JsonArray
+                    ?: return@withContext Result.failure(OpenAiException("模型列表缺少 data"))
+                val ids = data.mapNotNull { element ->
+                    ((element as? JsonObject)?.get("id") as? JsonPrimitive)?.contentOrNull
+                }.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
+                if (ids.isEmpty()) {
+                    Result.failure(OpenAiException("服务器未返回任何模型"))
+                } else {
+                    Result.success(ids)
+                }
+            }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            Result.failure(OpenAiException(mapNetworkError(error, config.apiKey), error))
+        }
+    }
+
     suspend fun testConnection(config: ApiConfig): ConnectionTestResult = withContext(Dispatchers.IO) {
         validate(config)?.let { return@withContext ConnectionTestResult.Failure(it) }
 
@@ -457,6 +496,17 @@ class OpenAiClient(
             } else {
                 "$trimmed/chat/completions"
             }
+        }
+
+        /** Normalizes a user-entered Base URL to its `/models` endpoint. */
+        fun normalizeModelsEndpoint(baseUrl: String): String {
+            val trimmed = baseUrl.trim().trimEnd('/')
+            val base = if (trimmed.endsWith("/chat/completions")) {
+                trimmed.removeSuffix("/chat/completions")
+            } else {
+                trimmed
+            }
+            return if (base.endsWith("/models")) base else "$base/models"
         }
 
         /** Shows at most the first and last four characters; short secrets are fully masked. */

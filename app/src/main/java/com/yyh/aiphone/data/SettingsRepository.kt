@@ -76,26 +76,6 @@ class SettingsRepository(context: Context) {
         dataStore.edit { it[Keys.VOICE_NARRATION_ENABLED] = enabled }
     }
 
-    /** Empty string restores automatic flagship/mid-range detection. */
-    suspend fun setMeetingDeviceTier(tier: String) {
-        dataStore.edit { preferences ->
-            if (tier.isBlank()) {
-                preferences.remove(Keys.MEETING_DEVICE_TIER)
-            } else {
-                preferences[Keys.MEETING_DEVICE_TIER] = tier
-            }
-        }
-    }
-
-    /** Saves the OpenAI-compatible endpoint/model used for meeting minutes analysis. */
-    suspend fun saveMeetingAiConfig(baseUrl: String, apiKey: String, model: String) {
-        dataStore.edit { preferences ->
-            preferences[Keys.MEETING_AI_BASE_URL] = baseUrl.trim()
-            preferences[Keys.MEETING_AI_API_KEY] = apiKey.trim()
-            preferences[Keys.MEETING_AI_MODEL] = model.trim()
-        }
-    }
-
     suspend fun setLastManualPrompt(prompt: String) {
         dataStore.edit { it[Keys.LAST_MANUAL_PROMPT] = prompt }
     }
@@ -131,13 +111,6 @@ class SettingsRepository(context: Context) {
         shizukuEnhanced = this[Keys.SHIZUKU_ENHANCED] ?: false,
         overlayEnabled = this[Keys.OVERLAY_ENABLED] ?: true,
         voiceNarrationEnabled = this[Keys.VOICE_NARRATION_ENABLED] ?: true,
-        meetingDeviceTier = this[Keys.MEETING_DEVICE_TIER] ?: "",
-        meetingAiBaseUrl = this[Keys.MEETING_AI_BASE_URL]
-            ?: AppSettings.DEFAULT_MEETING_AI_BASE_URL,
-        meetingAiApiKey = this[Keys.MEETING_AI_API_KEY]
-            ?: AppSettings.DEFAULT_MEETING_AI_API_KEY,
-        meetingAiModel = this[Keys.MEETING_AI_MODEL]
-            ?: AppSettings.DEFAULT_MEETING_AI_MODEL,
         lastManualPrompt = this[Keys.LAST_MANUAL_PROMPT] ?: "",
         triggerToken = this[Keys.TRIGGER_TOKEN] ?: "",
     )
@@ -153,10 +126,6 @@ class SettingsRepository(context: Context) {
         val SHIZUKU_ENHANCED = booleanPreferencesKey("shizuku_enhanced")
         val OVERLAY_ENABLED = booleanPreferencesKey("overlay_enabled")
         val VOICE_NARRATION_ENABLED = booleanPreferencesKey("voice_narration_enabled")
-        val MEETING_DEVICE_TIER = stringPreferencesKey("meeting_device_tier")
-        val MEETING_AI_BASE_URL = stringPreferencesKey("meeting_ai_base_url")
-        val MEETING_AI_API_KEY = stringPreferencesKey("meeting_ai_api_key")
-        val MEETING_AI_MODEL = stringPreferencesKey("meeting_ai_model")
         val LAST_MANUAL_PROMPT = stringPreferencesKey("last_manual_prompt")
         val TRIGGER_TOKEN = stringPreferencesKey("trigger_token")
     }

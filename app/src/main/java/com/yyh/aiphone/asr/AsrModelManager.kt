@@ -199,10 +199,6 @@ class AsrModelManager(
 
     private suspend fun runDownload() {
         val spec = model
-        if (spec.files.isNotEmpty()) {
-            runMultiFileDownload(spec)
-            return
-        }
         val partFile = File(downloadCacheDir, "${spec.id}.part")
         val extractRoot = File(tmpDir, spec.id)
         try {
@@ -259,99 +255,6 @@ class AsrModelManager(
             throw cancelled
         } catch (error: Exception) {
             partFile.delete()
-            extractRoot.deleteRecursively()
-            val ready = isReady()
-            val bytes = if (ready) directorySize(installedDir()) else 0L
-            val suffix = if (ready) "（已保留旧版本）" else ""
-            publishStatus(
-                phase = AsrModelPhase.ERROR,
-                progress = 0f,
-                message = "语音模型下载失败：${error.message ?: error.javaClass.simpleName}$suffix",
-                installedBytes = bytes,
-            )
-            AppLog.e(TAG, "ASR 模型下载失败", error)
-        }
-    }
-
-    private suspend fun runMultiFileDownload(spec: AsrModelSpec) {
-        val extractRoot = File(tmpDir, spec.id)
-        val partFiles = spec.files.map { fileSpec ->
-            fileSpec to File(downloadCacheDir, "${spec.id}.${fileSpec.fileName}.part")
-        }
-        try {
-            ensureFreeSpace(spec)
-            downloadCacheDir.mkdirs()
-            partFiles.forEach { (_, part) -> part.delete() }
-            AppLog.i(
-                TAG,
-                "开始下载多文件语音模型 id=${spec.id} files=${spec.files.size} total=${spec.sizeBytes}B",
-            )
-
-            publishStatus(AsrModelPhase.DOWNLOADING, 0f, "正在下载语音模型…")
-            val totalBytes = spec.files.sumOf { it.sizeBytes }.coerceAtLeast(spec.sizeBytes)
-            var progressBase = 0L
-            for ((fileSpec, part) in partFiles) {
-                downloadUrlTo(
-                    target = part,
-                    url = fileSpec.url,
-                    expectedFileBytes = fileSpec.sizeBytes,
-                    progressBase = progressBase,
-                    totalBytes = totalBytes,
-                )
-                progressBase += fileSpec.sizeBytes
-            }
-
-            publishStatus(AsrModelPhase.VERIFYING, 0f, "正在校验语音模型…")
-            for ((fileSpec, part) in partFiles) {
-                val actualSize = part.length()
-                if (actualSize != fileSpec.sizeBytes) {
-                    throw IOException(
-                        "${fileSpec.fileName} 大小不符：期望 ${fileSpec.sizeBytes} 字节，实际 $actualSize 字节",
-                    )
-                }
-                val actualSha256 = sha256(part)
-                if (!actualSha256.equals(fileSpec.sha256, ignoreCase = true)) {
-                    throw IOException("${fileSpec.fileName} SHA-256 校验失败")
-                }
-            }
-            AppLog.i(TAG, "多文件语音模型 SHA-256 校验通过")
-
-            publishStatus(AsrModelPhase.EXTRACTING, 0.5f, "正在安装语音模型…")
-            extractRoot.deleteRecursively()
-            if (!extractRoot.mkdirs()) {
-                throw IOException("无法创建模型安装目录")
-            }
-            for ((fileSpec, part) in partFiles) {
-                val dest = File(extractRoot, fileSpec.fileName)
-                if (!part.renameTo(dest)) {
-                    part.copyTo(dest, overwrite = true)
-                    part.delete()
-                }
-                if (!dest.isFile) {
-                    throw IOException("无法移动 ${fileSpec.fileName} 到安装目录")
-                }
-            }
-            install(extractRoot, spec)
-
-            extractRoot.deleteRecursively()
-            val bytes = directorySize(installedDir())
-            publishStatus(AsrModelPhase.READY, 1f, "语音模型已就绪", bytes)
-            AppLog.i(TAG, "ASR 模型安装完成: ${installedDir().absolutePath} ($bytes bytes)")
-        } catch (cancelled: CancellationException) {
-            AppLog.i(TAG, "语音模型下载已取消")
-            partFiles.forEach { (_, part) -> part.delete() }
-            extractRoot.deleteRecursively()
-            val ready = isReady()
-            val bytes = if (ready) directorySize(installedDir()) else 0L
-            publishStatus(
-                phase = if (ready) AsrModelPhase.READY else AsrModelPhase.NOT_DOWNLOADED,
-                progress = if (ready) 1f else 0f,
-                message = if (ready) "下载已取消，继续使用已安装模型" else "下载已取消",
-                installedBytes = bytes,
-            )
-            throw cancelled
-        } catch (error: Exception) {
-            partFiles.forEach { (_, part) -> part.delete() }
             extractRoot.deleteRecursively()
             val ready = isReady()
             val bytes = if (ready) directorySize(installedDir()) else 0L

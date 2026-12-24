@@ -42,7 +42,7 @@ class AsrTextNormalizerTest {
     }
 
     @Test
-    fun `meeting overload keeps long utterances past the default cap`() {
+    fun `overload keeps long utterances past the default cap`() {
         val text = "中".repeat(1_500)
         val normalized = AsrTextNormalizer.normalize(text, 4_000)
         assertEquals(1_500, normalized.length)

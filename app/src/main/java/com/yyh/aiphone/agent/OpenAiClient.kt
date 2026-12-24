@@ -61,8 +61,7 @@ class OpenAiClient(
 
     /**
      * Returns a client that shares this client's connection pool and JSON/logger setup but uses a
-     * longer read timeout. Meeting minutes are a single long non-streaming completion and can
-     * exceed the 45 s timeout that keeps interactive agent steps responsive.
+     * longer read timeout for callers that need a slow non-streaming completion.
      */
     fun withReadTimeout(seconds: Long): OpenAiClient {
         require(seconds > 0L) { "read timeout must be positive" }
@@ -76,8 +75,7 @@ class OpenAiClient(
     }
 
     /**
-     * Lists model ids from an OpenAI-compatible `/models` endpoint. Used by the meeting assistant
-     * model picker (the LAN Magpie gateway exposes its available DeepSeek/other routes there).
+     * Lists model ids from an OpenAI-compatible `/models` endpoint.
      */
     suspend fun listModels(config: ApiConfig): Result<List<String>> = withContext(Dispatchers.IO) {
         validate(config)?.let { return@withContext Result.failure(OpenAiException(it)) }
@@ -155,8 +153,8 @@ class OpenAiClient(
      * `{"thinking":{"type":"enabled"|"disabled"}}`; if the server rejects that field with HTTP 400,
      * the request is retried once without it.
      *
-     * [allowReasoningFallback] defaults to true for backward compatibility. Meeting summaries pass
-     * false because `reasoning_content` must never be persisted as the final Markdown summary.
+     * [allowReasoningFallback] controls whether a response-without-content fallback may use
+     * `reasoning_content` as the reply.
      */
     suspend fun complete(
         config: ApiConfig,

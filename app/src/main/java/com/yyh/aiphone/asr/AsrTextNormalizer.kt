@@ -5,9 +5,9 @@ package com.yyh.aiphone.asr
  *
  * Streaming Chinese models often emit a space between every token ("你 好 世 界"). Those spaces
  * are removed while spaces between Latin words/numbers are preserved ("打开 WeChat 8.0"). The
- * result is capped at [MAX_LENGTH] code points by default; meeting transcription uses the
- * [normalize] overload with a larger limit. Obviously useless utterances (blank, pure punctuation,
- * pure interjections) are rejected by [isUsable].
+ * result is capped at [MAX_LENGTH] code points by default; [normalize] also has an overload with
+ * a caller-supplied limit. Obviously useless utterances (blank, pure punctuation, pure
+ * interjections) are rejected by [isUsable].
  */
 object AsrTextNormalizer {
 
@@ -27,10 +27,7 @@ object AsrTextNormalizer {
 
     fun normalize(raw: String): String = normalize(raw, MAX_LENGTH)
 
-    /**
-     * Same cleanup as [normalize], but caps the result at [maxLength] code points. Meeting
-     * transcription passes a much larger limit so a long utterance is not cut at 200 characters.
-     */
+    /** Same cleanup as [normalize], but caps the result at [maxLength] code points. */
     fun normalize(raw: String, maxLength: Int): String {
         require(maxLength > 0) { "maxLength must be positive" }
         var text = raw.trim()

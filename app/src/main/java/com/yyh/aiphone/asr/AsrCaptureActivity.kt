@@ -34,7 +34,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
 import com.yyh.aiphone.AiPhoneApp
 import com.yyh.aiphone.debug.AppLog
-import com.yyh.aiphone.meeting.MeetingSessionBus
 import com.yyh.aiphone.service.TtsVoiceSelector
 import java.util.Locale
 import java.util.UUID
@@ -451,23 +450,6 @@ class AsrCaptureActivity : ComponentActivity() {
 
     private fun afterPermissionGranted() {
         if (flowStarted || published || destroyed) return
-        if (MeetingSessionBus.isActive) {
-            // The meeting owns the microphone; never open a second capture session.
-            AppLog.w(TAG, "会议录制中，拒绝语音输入 requestId=$requestId")
-            Toast.makeText(
-                this,
-                "会议正在录制，暂时无法使用语音输入",
-                Toast.LENGTH_SHORT,
-            ).show()
-            publishResult(
-                VoiceResult.Error(
-                    requestId,
-                    AsrError.unknown("会议正在录制，暂时无法使用语音输入"),
-                ),
-            )
-            finishAndRemoveTask()
-            return
-        }
         flowStarted = true
         permissionDeniedShown = false
 

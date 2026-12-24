@@ -14,8 +14,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -30,16 +28,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import com.yyh.aiphone.BuildConfig
 import com.yyh.aiphone.agent.AgentStatus
-import com.yyh.aiphone.meeting.MeetingModelRegistry
-import com.yyh.aiphone.meeting.MeetingSessionBus
-import com.yyh.aiphone.meeting.MeetingSessionState
 import com.yyh.aiphone.service.RunMode
 import com.yyh.aiphone.ui.SettingsViewModel
-import com.yyh.aiphone.ui.meeting.formatMeetingDateTime
-import com.yyh.aiphone.ui.meeting.formatMeetingDuration
 
 /**
  * Unified entry point. Every card is a read-only summary; only navigation happens on tap.
@@ -49,23 +41,12 @@ fun FeatureHubScreen(
     settingsViewModel: SettingsViewModel,
     onOpenPhoneSettings: () -> Unit,
     onOpenLogs: () -> Unit,
-    onOpenMeetingHome: () -> Unit,
-    onOpenMeetingSession: (String?) -> Unit,
-    viewModel: FeatureHubViewModel = viewModel(),
 ) {
     val serviceState by settingsViewModel.serviceState.collectAsStateWithLifecycle()
     val accessibilityEnabled by settingsViewModel.accessibilityEnabled.collectAsStateWithLifecycle()
     val agentState by settingsViewModel.agentState.collectAsStateWithLifecycle()
     val asrStatus by settingsViewModel.asrStatus.collectAsStateWithLifecycle()
     val ttsStatus by settingsViewModel.ttsStatus.collectAsStateWithLifecycle()
-
-    val session by viewModel.session.collectAsStateWithLifecycle()
-    val meetings by viewModel.meetings.collectAsStateWithLifecycle()
-    val readyModelCount by viewModel.readyModelCount.collectAsStateWithLifecycle()
-    val diarizationReady by viewModel.diarizationReady.collectAsStateWithLifecycle()
-
-    val activeSession = session?.takeIf { MeetingSessionBus.isActivePhase(it.phase) }
-    val recentMeeting = meetings.firstOrNull()
 
     // Refresh after returning from system accessibility settings; the manager list is stale on
     // some Samsung builds, so the secure-setting fallback must be re-read on resume.
@@ -101,15 +82,6 @@ fun FeatureHubScreen(
                 text = "版本 ${BuildConfig.VERSION_NAME}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
-        activeSession?.let { state ->
-            ActiveMeetingBanner(
-                session = state,
-                onClick = {
-                    onOpenMeetingSession(state.meetingId.takeIf { it.isNotBlank() })
-                },
             )
         }
 
@@ -155,38 +127,6 @@ fun FeatureHubScreen(
         }
 
         HubCard(
-            title = "会议助手",
-            subtitle = "录音 · 区分说话人 · 离线转写 · 会议纪要",
-            onClick = onOpenMeetingHome,
-        ) {
-            HubInfoRow(
-                label = "方言",
-                value = activeSession?.dialect?.displayName ?: "普通话（默认）",
-            )
-            HubInfoRow(
-                label = "模型",
-                value = "$readyModelCount/${MeetingModelRegistry.primaryModelKinds.size} 个模型已就绪 · " +
-                    "说话人分离${if (diarizationReady) "已就绪" else "未下载"}",
-                valueColor = if (readyModelCount > 0) successColor else warningColor,
-            )
-            HubInfoRow(
-                label = "最近会议",
-                value = recentMeeting?.let { meeting ->
-                    "${meeting.title} · ${formatMeetingDateTime(meeting.createdAt)}"
-                } ?: "暂无会议记录",
-                maxLines = 2,
-            )
-            if (activeSession != null) {
-                HubInfoRow(
-                    label = "进行中",
-                    value = "${formatMeetingDuration(activeSession.elapsedMs)} · " +
-                        activeSession.dialect.displayName,
-                    valueColor = MaterialTheme.colorScheme.primary,
-                )
-            }
-        }
-
-        HubCard(
             title = "调试与诊断",
             subtitle = "运行日志 · 崩溃记录 · 诊断包",
             onClick = onOpenLogs,
@@ -202,51 +142,6 @@ fun FeatureHubScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        }
-    }
-}
-
-@Composable
-private fun ActiveMeetingBanner(
-    session: MeetingSessionState,
-    onClick: () -> Unit,
-) {
-    ElevatedCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer,
-        ),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "会议进行中 ${formatMeetingDuration(session.elapsedMs)}",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-                Text(
-                    text = "${session.dialect.displayName} · " +
-                        when (session.phase) {
-                            com.yyh.aiphone.meeting.MeetingPhase.FINALIZING -> "正在整理"
-                            else -> "点击返回会议"
-                        },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
-                )
-            }
-            Text(
-                text = "进入",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-            )
         }
     }
 }

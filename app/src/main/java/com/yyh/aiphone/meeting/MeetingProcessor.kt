@@ -176,13 +176,13 @@ class MeetingProcessor(
         updateMeta(meetingId) {
             it.copy(
                 phase = MeetingPhase.FINALIZING,
-                finalizeStage = FinalizeStage.STOPPED,
+                finalizeStage = FinalizeStage.READING,
                 diarizationStatus = DiarizationStatus.PENDING,
                 summaryStatus = SummaryStatus.NOT_STARTED,
                 error = null,
             )
         }
-        publish(meta, MeetingPhase.FINALIZING, FinalizeStage.STOPPED, SummaryStatus.NOT_STARTED)
+        publish(meta, MeetingPhase.FINALIZING, FinalizeStage.READING, SummaryStatus.NOT_STARTED)
         AppLog.i(TAG, "会议处理开始 id=$meetingId dialect=${meta.dialect.name}")
 
         WavFileRepair.repair(audioFile)
@@ -195,18 +195,26 @@ class MeetingProcessor(
                 durationMs = durationMs,
                 audioFile = MeetingRepository.AUDIO_FILE,
                 audioBytes = audioFile.length(),
+                finalizeStage = FinalizeStage.DIARIZING,
+                diarizationStatus = DiarizationStatus.RUNNING,
             )
         }
+        publish(meta, MeetingPhase.FINALIZING, FinalizeStage.DIARIZING, SummaryStatus.NOT_STARTED)
         AppLog.i(
             TAG,
             "会议音频读取完成 id=$meetingId duration=${durationMs}ms bytes=${audioFile.length()}B",
         )
 
-        updateMeta(meetingId) { it.copy(diarizationStatus = DiarizationStatus.RUNNING) }
         val diarization = MeetingDiarizer(
             if (diarizationModelManager.isReady()) diarizationModelManager.installedDir() else null,
         ).diarize(samples, durationMs, meta.expectedSpeakers)
-        updateMeta(meetingId) { it.copy(diarizationStatus = diarization.status) }
+        updateMeta(meetingId) {
+            it.copy(
+                diarizationStatus = diarization.status,
+                finalizeStage = FinalizeStage.TRANSCRIBING,
+            )
+        }
+        publish(meta, MeetingPhase.FINALIZING, FinalizeStage.TRANSCRIBING, SummaryStatus.NOT_STARTED)
         AppLog.i(
             TAG,
             "说话人分离完成 id=$meetingId status=${diarization.status.name} " +

@@ -86,6 +86,28 @@ class MeetingRepository(
     /** Canonical `audio.wav` location for a meeting, or null for an invalid id. */
     fun audioFile(meetingId: String): File? = meetingDir(meetingId)?.let { File(it, AUDIO_FILE) }
 
+    /**
+     * Meetings left in an active phase after the app process died (for example a long
+     * diarization pass killed in the background). Only entries with a non-empty WAV are returned.
+     */
+    fun recoverableMeetings(): List<MeetingMeta> = meetingDirs()
+        .mapNotNull { dir ->
+            val meta = readMeta(dir) ?: return@mapNotNull null
+            if (meta.phase != MeetingPhase.PREPARING &&
+                meta.phase != MeetingPhase.RECORDING &&
+                meta.phase != MeetingPhase.PAUSED &&
+                meta.phase != MeetingPhase.FINALIZING
+            ) {
+                return@mapNotNull null
+            }
+            val audio = File(dir, AUDIO_FILE)
+            if (!audio.isFile || audio.length() <= WavFileWriter.HEADER_BYTES) {
+                return@mapNotNull null
+            }
+            meta
+        }
+        .sortedByDescending { it.createdAt }
+
     /** Canonical meeting directory, or null for an invalid id. */
     fun meetingDirectory(meetingId: String): File? = meetingDir(meetingId)
 

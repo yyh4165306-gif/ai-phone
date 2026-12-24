@@ -148,6 +148,9 @@ enum class MeetingPhase {
 @Serializable
 enum class FinalizeStage {
     STOPPED,
+    READING,
+    DIARIZING,
+    TRANSCRIBING,
     TRANSCRIBED,
     DIARIZED,
     SUMMARY_READY,

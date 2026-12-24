@@ -57,8 +57,11 @@ fun meetingPhaseLabel(phase: MeetingPhase): String = when (phase) {    MeetingPh
 }
 
 fun finalizeStageLabel(stage: FinalizeStage): String = when (stage) {
-    FinalizeStage.STOPPED -> "正在读取录音…"
-    FinalizeStage.TRANSCRIBED -> "正在区分说话人并生成纪要…"
+    FinalizeStage.STOPPED -> "准备整理会议…"
+    FinalizeStage.READING -> "正在读取录音…"
+    FinalizeStage.DIARIZING -> "正在区分说话人…"
+    FinalizeStage.TRANSCRIBING -> "正在转写…"
+    FinalizeStage.TRANSCRIBED -> "正在生成纪要…"
     FinalizeStage.DIARIZED -> "正在生成纪要…"
     FinalizeStage.SUMMARY_READY -> "正在保存纪要…"
     FinalizeStage.COMPLETED -> "即将完成…"

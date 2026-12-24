@@ -133,7 +133,16 @@ class MeetingModelsTest {
             MeetingPhase.entries.map { it.name },
         )
         assertEquals(
-            listOf("STOPPED", "TRANSCRIBED", "DIARIZED", "SUMMARY_READY", "COMPLETED"),
+            listOf(
+                "STOPPED",
+                "READING",
+                "DIARIZING",
+                "TRANSCRIBING",
+                "TRANSCRIBED",
+                "DIARIZED",
+                "SUMMARY_READY",
+                "COMPLETED",
+            ),
             FinalizeStage.entries.map { it.name },
         )
         assertEquals(

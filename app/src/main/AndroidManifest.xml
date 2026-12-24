@@ -11,6 +11,8 @@
     <!-- Meeting recording foreground service and its persistent silent notification. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- Keep the short post-recording transcription/summary stage alive while the app is backgrounded. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- API 36+ only; ignored by older systems. Read reflectively in AdvancedProtectionHelper. -->
     <uses-permission android:name="android.permission.QUERY_ADVANCED_PROTECTION_MODE" />
@@ -60,7 +62,7 @@
         <service
             android:name=".meeting.MeetingForegroundService"
             android:exported="false"
-            android:foregroundServiceType="microphone"
+            android:foregroundServiceType="microphone|dataSync"
             android:stopWithTask="false" />
 
         <!-- Transparent voice capture card. Launched in its own task by the trigger layer. -->

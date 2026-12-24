@@ -215,4 +215,22 @@ class MeetingRepositoryTest {
             ?: emptyList()
         assertTrue(leftovers.isEmpty())
     }
+
+    @Test
+    fun `recoverable meetings include interrupted finalizing audio and skip empty ones`() {
+        val pending = repository.createMeeting(MeetingDialect.SICHUAN, "中断的会议")
+        File(root, pending.id).resolve(MeetingRepository.AUDIO_FILE).writeBytes(ByteArray(100))
+        repository.updatePhase(pending.id, MeetingPhase.FINALIZING)
+
+        val empty = repository.createMeeting(MeetingDialect.MANDARIN, "空录音")
+        File(root, empty.id).resolve(MeetingRepository.AUDIO_FILE).writeBytes(ByteArray(10))
+        repository.updatePhase(empty.id, MeetingPhase.FINALIZING)
+
+        val done = repository.createMeeting(MeetingDialect.MANDARIN, "完成")
+        File(root, done.id).resolve(MeetingRepository.AUDIO_FILE).writeBytes(ByteArray(100))
+        repository.updatePhase(done.id, MeetingPhase.COMPLETED)
+
+        val recovered = repository.recoverableMeetings()
+        assertEquals(listOf(pending.id), recovered.map { it.id })
+    }
 }

@@ -147,7 +147,7 @@ class MeetingDiarizer(
     )
 
     companion object {
-        const val NUM_THREADS = 4
+        const val NUM_THREADS = 6
         const val CLUSTER_THRESHOLD = 0.8f
         const val MIN_DURATION_ON = 0.6f
         const val MIN_DURATION_OFF = 0.5f

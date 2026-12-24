@@ -19,6 +19,7 @@ import com.yyh.aiphone.tts.TtsModelManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class AiPhoneApp : Application() {
 
@@ -96,5 +97,30 @@ class AiPhoneApp : Application() {
                 "${Build.MANUFACTURER} ${Build.MODEL} | " +
                 "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})",
         )
+        recoverInterruptedMeetings()
+    }
+
+    /**
+     * Resumes meetings left in PREPARING/RECORDING/PAUSED/FINALIZING after the process died.
+     * Application.onCreate only runs on a fresh process, so any such service is already gone.
+     */
+    private fun recoverInterruptedMeetings() {
+        appScope.launch {
+            val pending = runCatching { meetingRepository.recoverableMeetings() }
+                .onFailure { AppLog.w("MeetingRecovery", "扫描未完成会议失败: ${it.message}") }
+                .getOrDefault(emptyList())
+            if (pending.isEmpty()) return@launch
+            AppLog.w("MeetingRecovery", "发现 ${pending.size} 场未完成会议，开始恢复")
+            for (meta in pending) {
+                AppLog.i(
+                    "MeetingRecovery",
+                    "恢复会议 id=${meta.id} phase=${meta.phase} duration=${meta.durationMs}ms",
+                )
+                runCatching { meetingProcessor.process(meta.id) }
+                    .onFailure {
+                        AppLog.e("MeetingRecovery", "恢复会议失败 id=${meta.id}: ${it.message}", it)
+                    }
+            }
+        }
     }
 }

@@ -288,7 +288,7 @@ class MeetingTranscriber {
 
     companion object {
         const val SAMPLE_RATE: Int = WavFileWriter.SAMPLE_RATE
-        const val NUM_THREADS: Int = 2
+        const val NUM_THREADS: Int = 4
         const val FEATURE_DIM: Int = 80
         const val MEETING_MAX_TEXT_LENGTH: Int = 4_000
         const val MERGE_GAP_MS: Long = 1_200L

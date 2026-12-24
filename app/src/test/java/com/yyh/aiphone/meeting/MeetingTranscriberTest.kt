@@ -142,7 +142,7 @@ class MeetingTranscriberTest {
         assertEquals(model.absolutePath, config.modelConfig.paraformer!!.model)
         assertTrue(config.modelConfig.wenetCtc!!.model.isEmpty())
         assertEquals(File(dir, "tokens.txt").absolutePath, config.modelConfig.tokens)
-        assertEquals(2, config.modelConfig.numThreads)
+        assertEquals(4, config.modelConfig.numThreads)
         assertEquals("cpu", config.modelConfig.provider)
     }
 

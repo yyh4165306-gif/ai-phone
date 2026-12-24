@@ -61,6 +61,8 @@ class MeetingForegroundService : Service() {
     /** Set before stopping the service so onDestroy/onTaskRemoved cannot process twice. */
     @Volatile
     private var finishing: Boolean = false
+    @Volatile
+    private var destroyed: Boolean = false
     private var foregroundStarted: Boolean = false
 
     override fun onCreate() {
@@ -96,6 +98,7 @@ class MeetingForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        destroyed = true
         handleUnexpectedStop()
         timerJob?.cancel()
         timerJob = null
@@ -307,8 +310,9 @@ class MeetingForegroundService : Service() {
         publishState(MeetingPhase.FINALIZING, durationMs, error = null, stage = FinalizeStage.STOPPED)
         AppLog.i(TAG, "会议停止 id=$id duration=${durationMs}ms bytes=$audioBytes")
 
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        // Keep a silent dataSync foreground service alive while the processor works, so locking
+        // the phone or leaving the app cannot kill a long diarization/transcription pass.
+        switchToFinalizeForeground()
         processWithLive(id)
     }
 
@@ -375,18 +379,51 @@ class MeetingForegroundService : Service() {
         val live = liveTranscriber
         liveTranscriber = null
         app.appScope.launch {
-            val segments = if (live != null) {
-                withContext(Dispatchers.Default) {
-                    try {
-                        live.finish()
-                    } finally {
-                        live.release()
+            try {
+                val segments = if (live != null) {
+                    withContext(Dispatchers.Default) {
+                        try {
+                            live.finish()
+                        } finally {
+                            live.release()
+                        }
                     }
+                } else {
+                    emptyList()
                 }
-            } else {
-                emptyList()
+                app.meetingProcessor.process(id, segments.takeIf { it.isNotEmpty() })
+            } finally {
+                withContext(Dispatchers.Main.immediate) {
+                    finishFinalization()
+                }
             }
-            app.meetingProcessor.process(id, segments.takeIf { it.isNotEmpty() })
+        }
+    }
+
+    private fun finishFinalization() {
+        if (destroyed) return
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun switchToFinalizeForeground() {
+        val notification = MeetingNotification.build(
+            context = this,
+            meetingId = meetingId.orEmpty(),
+            phase = MeetingPhase.FINALIZING,
+            elapsedMs = 0L,
+        )
+        try {
+            ServiceCompat.startForeground(
+                this,
+                MeetingNotification.NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            )
+            foregroundStarted = true
+        } catch (error: Throwable) {
+            AppLog.w(TAG, "切换会议整理前台类型失败，保留现有前台通知: ${error.message}")
+            updateNotification()
         }
     }
 

@@ -24,10 +24,10 @@ class MeetingDiarizerTest {
         val config = MeetingDiarizer(dir).buildConfig(segmentation, embedding)
 
         assertEquals(segmentation.absolutePath, config.segmentation.pyannote.model)
-        assertEquals(4, config.segmentation.numThreads)
+        assertEquals(6, config.segmentation.numThreads)
         assertEquals("cpu", config.segmentation.provider)
         assertEquals(embedding.absolutePath, config.embedding.model)
-        assertEquals(4, config.embedding.numThreads)
+        assertEquals(6, config.embedding.numThreads)
         assertEquals("cpu", config.embedding.provider)
         assertEquals(-1, config.clustering.numClusters)
         assertEquals(0.8f, config.clustering.threshold, 0.0001f)
